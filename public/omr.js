@@ -5,7 +5,8 @@ const MAX_QUESTIONS = 100;
 const MAX_PAPER_SIZE = 25 * 1024 * 1024;
 const DRAFT_KEY = 'gyosi.omr.v1';
 const PDF = 'application/pdf';
-const PAPER_TYPES = [PDF, 'image/jpeg', 'image/png'];
+const DIGITS = Array.from({ length: 10 }, (_, index) => index);
+const BUBBLES = ['①', '②', '③', '④', '⑤'];
 const DEFAULT_COUNT = 45;
 let activeView;
 let database;
@@ -14,12 +15,19 @@ const escapeHTML = (value) => String(value).replace(/[&<>"']/g, (character) => (
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[character]);
 
-function answer(value, question) {
-  const parsed = Number(value);
-  if (!/^[1-5]$/.test(String(value)) || !CHOICES.includes(parsed)) {
+function answer(value, question, choiceCount) {
+  if (question <= choiceCount) {
+    if (/^[1-5]$/.test(String(value))) return Number(value);
     throw new Error(`${question}번 정답은 1~5 중 하나여야 합니다.`);
   }
-  return parsed;
+  if (/^\d{1,3}$/.test(String(value))) return Number(value);
+  throw new Error(`${question}번 단답형 정답은 0~999 사이의 정수여야 합니다.`);
+}
+
+export function numericResponse(digits) {
+  const first = digits.findIndex((digit) => digit !== null);
+  if (first === -1 || digits.slice(first).some((digit) => digit === null)) return null;
+  return Number(digits.slice(first).join(''));
 }
 
 function weight(value, question) {
@@ -30,7 +38,7 @@ function weight(value, question) {
   return parsed;
 }
 
-export function parseAnswerKey(text, count) {
+export function parseAnswerKey(text, count, choiceCount = count) {
   const normalized = text.normalize('NFKC').replace(/^\uFEFF/, '').trim();
   if (!normalized) throw new Error('정답표를 입력해 주세요.');
   const lines = normalized.split(/\r?\n/).filter((line) => line.trim());
@@ -53,20 +61,20 @@ export function parseAnswerKey(text, count) {
       }
       const index = number - 1;
       if (answers[index] !== undefined) throw new Error(`${number}번 문항이 중복되었습니다.`);
-      answers[index] = answer(row[1], number);
+      answers[index] = answer(row[1], number, choiceCount);
       weights[index] = row.length === 3 && row[2] !== '' ? weight(row[2], number) : null;
     }
     return { answers, weights };
   }
 
-  const values = rows.length === 1 && rows[0].length === 1 && /^[1-5]+$/.test(rows[0][0])
+  const values = rows.length === 1 && rows[0].length === 1 && choiceCount === count && /^[1-5]+$/.test(rows[0][0])
     ? [...rows[0][0]]
     : rows.flat();
   if (values.length !== count) throw new Error(`정답을 ${count}개 입력해 주세요. 현재 ${values.length}개입니다.`);
-  return { answers: values.map((value, index) => answer(value, index + 1)), weights: Array(count).fill(null) };
+  return { answers: values.map((value, index) => answer(value, index + 1, choiceCount)), weights: Array(count).fill(null) };
 }
 
-export function gradeOMR(answers, key, weights) {
+export function gradeOMR(answers, key, weights, choiceCount = key.length) {
   if (answers.length !== key.length || key.length !== weights.length || !key.length) {
     throw new Error('답안, 정답표, 배점의 문항 수가 일치해야 합니다.');
   }
@@ -77,17 +85,17 @@ export function gradeOMR(answers, key, weights) {
   let blank = 0;
   const rows = key.map((expected, index) => {
     const number = index + 1;
-    const actual = answers[index] || null;
+    const actual = answers[index] ?? null;
     const marks = Math.round(weight(weights[index], number) * 100);
-    answer(expected, number);
-    if (actual !== null) answer(actual, number);
+    answer(expected, number, choiceCount);
+    if (actual !== null) answer(actual, number, choiceCount);
     maximum += marks;
     let status = 'blank';
     if (actual === expected) {
       status = 'correct';
       points += marks;
       correct += 1;
-    } else if (actual) {
+    } else if (actual !== null) {
       status = 'wrong';
       wrong += 1;
     } else {
@@ -105,6 +113,8 @@ function emptyDraft(count = DEFAULT_COUNT) {
     subjectId: SUBJECTS[0].id,
     gradedAt: null,
     count,
+    choiceCount: count,
+    digits: Array.from({ length: count }, () => [null, null, null]),
     answers: Array(count).fill(null),
     key: Array(count).fill(null),
     weights: Array(count).fill(1),
@@ -119,25 +129,37 @@ function loadDraft() {
     const count = saved?.count;
     if (!Number.isInteger(count) || count < 1 || count > MAX_QUESTIONS) return emptyDraft();
     const draft = emptyDraft(count);
+    if (Number.isInteger(saved.choiceCount) && saved.choiceCount >= 0 && saved.choiceCount <= count) draft.choiceCount = saved.choiceCount;
     if (typeof saved.id === 'string' && saved.id) draft.id = saved.id;
     if (typeof saved.title === 'string') draft.title = saved.title.slice(0, 80);
     if (SUBJECTS.some(({ id }) => id === saved.subjectId)) draft.subjectId = saved.subjectId;
     if (Number.isFinite(saved.gradedAt) && saved.gradedAt > 0) draft.gradedAt = saved.gradedAt;
     for (let index = 0; index < count; index += 1) {
       if (CHOICES.includes(saved.answers?.[index])) draft.answers[index] = saved.answers[index];
-      if (CHOICES.includes(saved.key?.[index])) draft.key[index] = saved.key[index];
+      const expected = saved.key?.[index];
+      if (expected !== null && expected !== undefined) {
+        try { draft.key[index] = answer(expected, index + 1, draft.choiceCount); } catch {}
+      }
+      const digits = saved.digits?.[index];
+      if (Array.isArray(digits) && digits.length === 3) {
+        draft.digits[index] = digits.map((digit) => DIGITS.includes(digit) ? digit : null);
+      }
       try {
         draft.weights[index] = weight(saved.weights?.[index], index + 1);
       } catch {
         continue;
       }
     }
-    draft.graded = saved.graded === true && draft.key.every(Boolean);
+    draft.graded = saved.graded === true && draft.key.every((value) => value !== null);
     draft.review = draft.graded && saved.review === true;
     return draft;
   } catch {
     return emptyDraft();
   }
+}
+
+function markedAnswers(draft) {
+  return draft.answers.map((choice, index) => index < draft.choiceCount ? choice : numericResponse(draft.digits[index]));
 }
 
 function openDatabase() {
@@ -199,7 +221,9 @@ export function renderOMR() {
           <p class="omr-storage-note">시험지와 답안은 이 브라우저에 보관됩니다.</p>
         </section>
         <section class="omr-card" aria-labelledby="omr-key-title">
-          <h2 id="omr-key-title">정답표와 배점</h2>
+          <details class="omr-key-editor" data-key-editor>
+          <summary id="omr-key-title">정답표 편집</summary>
+          <div class="omr-key-fields" data-key-fields></div>
           <p class="omr-hint">시험지에 대응하는 별도 정답표를 사용하세요. 기본 배점은 문항당 1점입니다.</p>
           <details class="omr-import"><summary>정답표 붙여넣기 또는 파일 가져오기</summary>
             <label for="omr-pasted-key">쉼표나 줄바꿈으로 구분한 정답 또는 문항, 정답, 배점 순서</label>
@@ -212,6 +236,7 @@ export function renderOMR() {
           <div class="omr-weight-row"><label for="omr-common-weight">전체 배점</label>
             <input id="omr-common-weight" type="number" min="0.01" max="100" step="0.01" value="1">
             <button type="button" class="omr-button" data-action="apply-weight">일괄 적용</button></div>
+          </details>
           <div class="omr-actions">
             <button type="button" class="omr-button omr-primary" data-action="grade">채점하기</button>
             <button type="button" class="omr-button" data-action="review" hidden>오답 복습</button>
@@ -226,40 +251,75 @@ export function renderOMR() {
         </section>
       </div>
       <section class="omr-card omr-sheet" aria-labelledby="omr-sheet-title">
-        <div class="omr-section-title"><div><h2 id="omr-sheet-title">답안지</h2><p class="omr-hint" data-omr-progress></p></div>
-          <label class="omr-count" for="omr-count">문항 수 <input id="omr-count" type="number" min="1" max="${MAX_QUESTIONS}" step="1" data-count></label>
+        <div class="omr-section-title">
+          <div><h2 id="omr-sheet-title">답안지</h2><p class="omr-hint" data-omr-progress></p></div>
+          <button class="omr-button" type="button" data-action="scan-sheet">종이 답안지 인식</button>
         </div>
-        <div class="omr-table-wrapper"><table class="omr-table">
-          <thead><tr><th scope="col">문항</th><th scope="col">답안</th><th scope="col">정답</th><th scope="col">배점</th><th scope="col">결과</th></tr></thead>
-          <tbody data-omr-rows></tbody>
-        </table></div>
+        <div class="omr-sheet-controls">
+          <label>답안지 형식<select data-format>
+            <option value="choice">객관식</option><option value="math">수학형 · 22 + 8</option><option value="custom">직접 설정</option>
+          </select></label>
+          <label>문항 수 <input type="number" min="1" max="${MAX_QUESTIONS}" step="1" data-count></label>
+          <label>객관식 문항 수 <input type="number" min="0" max="${MAX_QUESTIONS}" step="1" data-choice-count></label>
+        </div>
+        <div class="omr-print-sheet">
+          <header class="omr-print-head"><strong>답 안 지</strong><span>한 문항에 하나만 표시하세요</span></header>
+          <div data-omr-rows></div>
+        </div>
       </section>
     </div>
   </div>`;
 }
 
 function paintRows(view) {
-  const { root, draft } = view;
-  const result = view.result;
-  let rows = draft.answers.map((_, index) => index);
-  if (result && draft.review) rows = rows.filter((index) => result.rows[index].status !== 'correct');
-  root.querySelector('[data-omr-rows]').innerHTML = rows.map((index) => {
+  const { root, draft, result } = view;
+  const rows = draft.answers.map((_, index) => index).filter((index) =>
+    !result || !draft.review || result.rows[index].status !== 'correct',
+  );
+  const group = (indexes, row) => indexes.map(row).join('');
+  const choiceRows = group(rows.filter((index) => index < draft.choiceCount), (index) => {
     const number = index + 1;
-    return `<tr data-row="${index}"><th scope="row">${number}</th>
-      <td><div class="omr-bubbles" role="group" aria-label="${number}번 답안">
-        ${CHOICES.map((choice) => `<button type="button" class="omr-bubble" aria-label="${number}번 답안 ${choice}" aria-pressed="${draft.answers[index] === choice}" data-mark="${index}" data-choice="${choice}">${choice}</button>`).join('')}
-      </div></td>
-      <td><select aria-label="${number}번 정답" data-answer-key="${index}"><option value="">—</option>
-        ${CHOICES.map((choice) => `<option value="${choice}" ${draft.key[index] === choice ? 'selected' : ''}>${choice}</option>`).join('')}
-      </select></td>
-      <td><input aria-label="${number}번 배점" type="number" min="0.01" max="100" step="0.01" value="${draft.weights[index]}" data-weight="${index}"></td>
-      <td data-row-result></td></tr>`;
-  }).join('') || '<tr><td colspan="5">복습할 문항이 없습니다.</td></tr>';
+    return `<div class="omr-print-row" data-row="${index}"><b>${number}</b>
+      <div class="omr-bubbles" role="group" aria-label="${number}번 답안">
+        ${CHOICES.map((choice) => `<button type="button" class="omr-bubble" aria-label="${number}번 답안 ${choice}" aria-pressed="${draft.answers[index] === choice}" data-mark="${index}" data-choice="${choice}">${BUBBLES[choice - 1]}</button>`).join('')}
+      </div><span class="omr-row-result" data-row-result></span></div>`;
+  });
+  const digitRows = group(rows.filter((index) => index >= draft.choiceCount), (index) => {
+    const number = index + 1;
+    return `<div class="omr-digit-question" data-row="${index}"><div class="omr-digit-head"><b>${number}</b><span data-digit-value="${index}">${numericResponse(draft.digits[index]) ?? '—'}</span><span class="omr-row-result" data-row-result></span></div>
+      ${['백', '십', '일'].map((place, column) => `<div class="omr-digit-column"><span>${place}</span><div role="group" aria-label="${number}번 ${place}의 자리">
+        ${DIGITS.map((digit) => `<button type="button" class="omr-bubble" aria-label="${number}번 ${place}의 자리 ${digit}" aria-pressed="${draft.digits[index][column] === digit}" data-digit-question="${index}" data-column="${column}" data-digit="${digit}">${digit}</button>`).join('')}
+      </div></div>`).join('')}
+    </div>`;
+  });
+  root.querySelector('[data-omr-rows]').innerHTML = rows.length
+    ? `${choiceRows ? `<section><h3>객관식</h3><div class="omr-choice-grid">${choiceRows}</div></section>` : ''}
+      ${digitRows ? `<section><h3>단답형</h3><div class="omr-digit-grid">${digitRows}</div></section>` : ''}`
+    : '<p>복습할 문항이 없습니다.</p>';
   paintResults(view);
 }
 
+function paintKey({ root, draft }) {
+  root.querySelector('[data-key-fields]').innerHTML = draft.key.map((value, index) => {
+    const number = index + 1;
+    const keyInput = index < draft.choiceCount
+      ? `<select aria-label="${number}번 정답" data-answer-key="${index}"><option value="">—</option>
+         ${CHOICES.map((choice) => `<option value="${choice}" ${value === choice ? 'selected' : ''}>${choice}</option>`).join('')}</select>`
+      : `<input aria-label="${number}번 단답형 정답" type="number" min="0" max="999" step="1" value="${value ?? ''}" data-answer-key="${index}">`;
+    return `<div><b>${number}</b>${keyInput}<input aria-label="${number}번 배점" type="number" min="0.01" max="100" step="0.01" value="${draft.weights[index]}" data-weight="${index}"></div>`;
+  }).join('');
+}
+
+function paintFormat({ root, draft }) {
+  root.querySelector('[data-count]').value = draft.count;
+  const choiceCountInput = root.querySelector('[data-choice-count]');
+  choiceCountInput.value = draft.choiceCount;
+  choiceCountInput.max = draft.count;
+  root.querySelector('[data-action="scan-sheet"]').disabled = draft.choiceCount === 0;
+}
+
 function paintResults({ root, draft, result }) {
-  const completed = draft.answers.filter(Boolean).length;
+  const completed = markedAnswers(draft).filter((value) => value !== null).length;
   root.querySelector('[data-omr-progress]').textContent = `마킹 ${completed} / ${draft.count} · 미응답 ${draft.count - completed}`;
   root.querySelector('[data-action="grade"]').textContent = result ? '다시 채점' : '채점하기';
   const review = root.querySelector('[data-action="review"]');
@@ -269,10 +329,13 @@ function paintResults({ root, draft, result }) {
   root.querySelector('[data-omr-result]').innerHTML = result
     ? `<strong>${result.points} / ${result.maximum}점</strong><span>정답 ${result.correct} · 오답 ${result.wrong} · 미응답 ${result.blank}</span>`
     : '';
+  root.querySelector('[data-omr-rows]').classList.toggle('omr-scored', Boolean(result));
   for (const row of root.querySelectorAll('[data-row]')) {
     const outcome = result?.rows[Number(row.dataset.row)];
     const cell = row.querySelector('[data-row-result]');
-    cell.textContent = outcome ? { correct: '정답', wrong: '오답', blank: '미응답' }[outcome.status] : '—';
+    cell.textContent = outcome
+      ? `${{ correct: '정답', wrong: '오답', blank: '미응답' }[outcome.status]} · 정답 ${outcome.expected}`
+      : '';
     cell.dataset.outcome = outcome?.status ?? '';
   }
 }
@@ -325,12 +388,12 @@ function updateDraft(view) {
 }
 
 function importKey(view, text) {
-  const parsed = parseAnswerKey(text, view.draft.count);
+  const parsed = parseAnswerKey(text, view.draft.count, view.draft.choiceCount);
   view.draft.key = parsed.answers;
   view.draft.weights = view.draft.weights.map((value, index) => parsed.weights[index] ?? value);
   message(view, `${parsed.answers.length}문항의 정답표를 적용했습니다.`);
   updateDraft(view);
-  paintRows(view);
+  paintKey(view);
 }
 
 async function uploadPaper(view, file) {
@@ -365,7 +428,7 @@ async function deletePaper(view) {
 }
 
 async function handleClick(view, event) {
-  const button = event.target.closest('button[data-action], button[data-mark]');
+  const button = event.target.closest('button[data-action], button[data-mark], button[data-digit]');
   if (!button) return;
   const { root, draft } = view;
   if (button.dataset.mark !== undefined) {
@@ -380,7 +443,27 @@ async function handleClick(view, event) {
     return;
   }
 
+  if (button.dataset.digit !== undefined) {
+    const index = Number(button.dataset.digitQuestion);
+    const column = Number(button.dataset.column);
+    const digit = Number(button.dataset.digit);
+    const digits = draft.digits[index];
+    digits[column] = digits[column] === digit ? null : digit;
+    for (const bubble of button.parentElement.children) {
+      bubble.setAttribute('aria-pressed', String(Number(bubble.dataset.digit) === digits[column]));
+    }
+    root.querySelector(`[data-digit-value="${index}"]`).textContent = numericResponse(digits) ?? '—';
+    message(view, '');
+    updateDraft(view);
+    return;
+  }
+
   switch (button.dataset.action) {
+    case 'scan-sheet':
+      window.dispatchEvent(new CustomEvent('gyosi-open-scan', {
+        detail: { count: draft.count, choiceCount: draft.choiceCount },
+      }));
+      break;
     case 'apply-key':
       importKey(view, root.querySelector('[data-key-text]').value);
       break;
@@ -389,16 +472,17 @@ async function handleClick(view, event) {
       draft.weights.fill(value);
       message(view, '');
       updateDraft(view);
-      paintRows(view);
+      paintKey(view);
       break;
     }
     case 'grade': {
       const missing = draft.key.indexOf(null);
       if (missing !== -1) {
+        root.querySelector("[data-key-editor]").open = true;
         root.querySelector(`[data-answer-key="${missing}"]`)?.focus();
         throw new Error(`${missing + 1}번 정답이 비어 있습니다. 정답표를 모두 입력해 주세요.`);
       }
-      view.result = gradeOMR(draft.answers, draft.key, draft.weights);
+      view.result = gradeOMR(markedAnswers(draft), draft.key, draft.weights, draft.choiceCount);
       draft.graded = true;
       draft.gradedAt = Date.now();
       message(view, '채점을 완료했습니다.');
@@ -433,6 +517,7 @@ async function handleClick(view, event) {
     case 'reset':
       if (window.confirm('답안, 정답표, 배점과 채점 결과를 지울까요?')) {
         view.draft = emptyDraft(draft.count);
+        view.draft.choiceCount = draft.choiceCount;
         view.result = undefined;
         root.querySelector('[data-key-text]').value = '';
         root.querySelector('#omr-common-weight').value = '1';
@@ -440,6 +525,7 @@ async function handleClick(view, event) {
         root.querySelector('[data-record-title]').value = '';
         message(view, '답안과 정답표를 초기화했습니다.');
         paintRows(view);
+        paintKey(view);
         stashDraft(view);
       }
       break;
@@ -451,7 +537,7 @@ async function handleClick(view, event) {
 
 async function handleChange(view, event) {
   const input = event.target;
-  const { draft } = view;
+  const { draft, root } = view;
   if (input.matches('[data-paper-file]')) {
     const file = input.files[0];
     input.value = '';
@@ -464,28 +550,27 @@ async function handleChange(view, event) {
       const text = await file.text();
       if (activeView === view) importKey(view, text);
     }
+  } else if (input.matches('[data-format]')) {
+    if (input.value === 'math') changeFormat(view, 30, 22);
+    if (input.value === 'choice') changeFormat(view, draft.count, draft.count);
+    if (input.value === 'custom') root.querySelector('[data-choice-count]').focus();
   } else if (input.matches('[data-count]')) {
     const count = Number(input.value);
     if (!Number.isInteger(count) || count < 1 || count > MAX_QUESTIONS) {
       input.value = draft.count;
       throw new Error(`문항 수는 1~${MAX_QUESTIONS} 사이의 정수로 입력해 주세요.`);
     }
-    if (count === draft.count) return;
-    if (count < draft.count && !window.confirm('줄어드는 문항의 답안과 채점 정보가 삭제됩니다. 계속할까요?')) {
-      input.value = draft.count;
-      return;
+    const choiceCount = draft.choiceCount === draft.count ? count : Math.min(count, draft.choiceCount);
+    changeFormat(view, count, choiceCount);
+    syncFormat(view);
+  } else if (input.matches('[data-choice-count]')) {
+    const choiceCount = Number(input.value);
+    if (input.value === '' || !Number.isInteger(choiceCount) || choiceCount < 0 || choiceCount > draft.count) {
+      input.value = draft.choiceCount;
+      throw new Error(`객관식 문항 수는 0~${draft.count} 사이의 정수로 입력해 주세요.`);
     }
-    const resized = emptyDraft(count);
-    resized.id = draft.id;
-    resized.subjectId = draft.subjectId;
-    resized.title = draft.title;
-    for (const key of ['answers', 'key', 'weights']) {
-      draft[key].slice(0, count).forEach((value, index) => { resized[key][index] = value; });
-    }
-    view.draft = resized;
-    message(view, '');
-    updateDraft(view);
-    paintRows(view);
+    changeFormat(view, draft.count, choiceCount);
+    syncFormat(view);
   } else if (input.matches('[data-record-subject]')) {
     if (SUBJECTS.some(({ id }) => id === input.value)) draft.subjectId = input.value;
     stashDraft(view);
@@ -493,7 +578,13 @@ async function handleChange(view, event) {
     draft.title = input.value.slice(0, 80);
     stashDraft(view);
   } else if (input.matches('[data-answer-key]')) {
-    draft.key[Number(input.dataset.answerKey)] = Number(input.value) || null;
+    const index = Number(input.dataset.answerKey);
+    try {
+      draft.key[index] = input.value === '' ? null : answer(input.value, index + 1, draft.choiceCount);
+    } catch (error) {
+      input.value = draft.key[index] ?? '';
+      throw error;
+    }
     message(view, '');
     updateDraft(view);
   } else if (input.matches('[data-weight]')) {
@@ -509,6 +600,48 @@ async function handleChange(view, event) {
   }
 }
 
+function syncFormat(view) {
+  const { root, draft } = view;
+  const format = draft.choiceCount === draft.count ? 'choice'
+    : draft.count === 30 && draft.choiceCount === 22 ? 'math' : 'custom';
+  root.querySelector('[data-format]').value = format;
+  paintFormat(view);
+}
+
+function changeFormat(view, count, choiceCount) {
+  const { draft } = view;
+  if (count === draft.count && choiceCount === draft.choiceCount) return;
+  const losesMark = draft.answers.some((choice, index) => {
+    const removed = index >= count;
+    const changed = (index < draft.choiceCount) !== (index < choiceCount);
+    const marked = choice !== null || draft.key[index] !== null || draft.digits[index].some((digit) => digit !== null);
+    return ((removed || changed) && marked) || (removed && draft.weights[index] !== 1);
+  });
+  if (losesMark && !window.confirm('바뀌는 문항의 기존 답안과 정답을 지울까요?')) {
+    syncFormat(view);
+    return;
+  }
+  const resized = {
+    ...draft,
+    ...Object.fromEntries(['answers', 'key', 'weights', 'digits'].map((key) => [key, []])),
+    count,
+    choiceCount,
+  };
+  for (let index = 0; index < count; index += 1) {
+    const keep = index < draft.count && ((index < draft.choiceCount) === (index < choiceCount));
+    resized.answers.push(keep ? draft.answers[index] : null);
+    resized.key.push(keep ? draft.key[index] : null);
+    resized.digits.push(keep ? draft.digits[index] : [null, null, null]);
+    resized.weights.push(draft.weights[index] ?? 1);
+  }
+  view.draft = resized;
+  message(view, '');
+  updateDraft(view);
+  paintRows(view);
+  paintKey(view);
+  paintFormat(view);
+}
+
 export function unmountOMR() {
   if (!activeView) return;
   activeView.controller.abort();
@@ -522,11 +655,12 @@ export function mountOMR(container) {
   unmountOMR();
   if (!root) return;
   const draft = loadDraft();
-  const result = draft.graded ? gradeOMR(draft.answers, draft.key, draft.weights) : undefined;
+  const result = draft.graded ? gradeOMR(markedAnswers(draft), draft.key, draft.weights, draft.choiceCount) : undefined;
   const controller = new AbortController();
   const view = { root, draft, result, controller, paperTask: 0 };
   activeView = view;
-  root.querySelector('[data-count]').value = draft.count;
+  syncFormat(view);
+  paintKey(view);
   root.querySelector('[data-record-subject]').value = draft.subjectId;
   root.querySelector('[data-record-title]').value = draft.title;
   paintRows(view);
@@ -535,6 +669,18 @@ export function mountOMR(container) {
   };
   root.addEventListener('click', (event) => handleClick(view, event).catch(report), { signal: controller.signal });
   root.addEventListener('change', (event) => handleChange(view, event).catch(report), { signal: controller.signal });
+  window.addEventListener('gyosi-scan-answers', (event) => {
+    const answers = event.detail?.answers;
+    if (!Array.isArray(answers) || answers.length !== view.draft.choiceCount
+      || answers.some((value) => value !== null && !CHOICES.includes(value))) {
+      report(new Error('스캔한 답안과 현재 객관식 문항 수가 일치해야 합니다.'));
+      return;
+    }
+    answers.forEach((choice, index) => { view.draft.answers[index] = choice; });
+    message(view, '종이 답안지에서 인식한 객관식 답안을 반영했습니다.');
+    updateDraft(view);
+    paintRows(view);
+  }, { signal: controller.signal });
   paperRequest('readonly', (store) => store.get('active')).then((paper) => {
     if (activeView === view && view.paperTask === 0 && paper) setPaper(view, paper);
   }).catch(report);

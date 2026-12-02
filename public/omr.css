@@ -81,21 +81,7 @@
 .omr .omr-error { color: var(--omr-danger); }
 .omr-status.omr-error { background: #f9ebe7; }
 
-.omr-table-wrapper { margin-top: 12px; overflow-x: auto; }
-.omr-table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: center; font-variant-numeric: tabular-nums; }
-.omr-table th, .omr-table td { padding: 5px; border-bottom: 1px solid var(--omr-line); }
-.omr-table th { white-space: nowrap; }
-.omr-table thead th { padding-block: 9px; color: var(--omr-muted); background: #f6f8f5; }
-.omr-table select, .omr-table input { width: 63px; min-height: 37px; padding: 4px 6px; text-align: center; }
-.omr-table td:last-child { min-width: 49px; }
-.omr-table [data-outcome="correct"] { color: var(--omr-green); }
-.omr-table [data-outcome="wrong"] { color: var(--omr-danger); }
-.omr-table [data-outcome="blank"] { color: var(--omr-muted); }
-
-.omr-bubbles { display: flex; justify-content: center; gap: clamp(3px, .5vw, 7px); }
-.omr-bubble { width: clamp(31px, 3vw, 40px); height: clamp(34px, 3vw, 40px); flex: 0 0 auto; padding: 0; border: 1px solid #a8bcae; border-radius: 50%; background: #fff; color: #335449; font-weight: 700; }
-.omr-bubble:hover { border-color: var(--omr-green); }
-.omr-bubble[aria-pressed="true"] { background: var(--omr-green); color: #fff; border-color: var(--omr-green); }
+.omr-bubbles { display: flex; }
 
 @media (max-width: 1040px) {
   .omr-grid { grid-template-columns: minmax(0, 1fr); }
@@ -106,13 +92,99 @@
   .omr-grid, .omr-column { gap: 12px; }
   .omr-column { grid-template-columns: 1fr; }
   .omr-card { padding: 12px; }
-  .omr-table th, .omr-table td { padding-inline: 3px; }
-  .omr-table select, .omr-table input { width: 41px; padding-inline: 3px; }
-  .omr-table td:last-child { min-width: 36px; }
-  .omr-bubble { width: 28px; height: 34px; }
   .omr-pdf { display: none; }
 }
 
 .omr-record { display: grid; grid-template-columns: minmax(70px, .6fr) minmax(90px, 1fr); gap: 8px; margin-top: 12px; }
 .omr-record label { display: grid; gap: 5px; font-size: 13px; }
 .omr-record .omr-button { grid-column: 1 / -1; justify-self: start; }
+
+.omr-format { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; margin-top: 14px; }
+.omr-format label { display: grid; gap: 4px; font-size: 13px; font-weight: 650; }
+.omr-format select { padding-inline: 7px; }
+.omr-format input { width: 94px; }
+.omr-print-sheet {
+  position: relative;
+  container-type: inline-size;
+  margin-top: 16px;
+  padding: clamp(10px, 2.5vw, 22px);
+  border: 1px solid #b2c6ae;
+  border-radius: 3px;
+  color: #204d3e;
+  background: #fffef4;
+}
+.omr-print-sheet::before, .omr-print-sheet::after {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  background: #222;
+  content: "";
+}
+.omr-print-sheet::before { top: 7px; left: 7px; box-shadow: 0 12px #222; }
+.omr-print-sheet::after { top: 7px; right: 7px; box-shadow: 0 12px #222; }
+.omr-print-head { display: grid; justify-items: center; gap: 4px; padding: 5px 0 12px; border-bottom: 2px solid #27604c; text-align: center; }
+.omr-print-head strong { font-size: 22px; letter-spacing: .15em; }
+.omr-print-head span { color: #496359; font-size: 12px; }
+.omr-print-sheet h3 { margin: 10px 0 5px; font-size: 13px; color: #294d40; }
+.omr-choice-grid, .omr-digit-grid { display: grid; grid-template-columns: 1fr; gap: 3px 9px; }
+@container (min-width: 410px) {
+  .omr-choice-grid, .omr-digit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 650px) {
+  .omr-choice-grid, .omr-digit-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.omr-print-row {
+  display: grid;
+  grid-template-columns: minmax(30px, .22fr) minmax(0, 1fr);
+  align-items: center;
+  min-width: 0;
+  min-height: 34px;
+  margin: 0;
+  border-bottom: 1px solid #a6bba5;
+}
+.omr-print-row b, .omr-digit-head b { font-family: var(--mono); font-size: 13px; text-align: center; }
+.omr-print-row:nth-child(5n) { border-bottom-color: #567c66; }
+.omr-print-row .omr-bubbles { justify-content: space-evenly; gap: 0; min-width: 0; }
+.omr-print-sheet .omr-bubble {
+  display: inline-grid;
+  place-items: center;
+  width: clamp(25px, 4.3cqw, 34px);
+  height: 29px;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  color: #244c3d;
+  background: transparent;
+  font: 650 22px / 1 system-ui, sans-serif;
+}
+.omr-print-sheet .omr-bubble:hover { border-color: #739383; }
+.omr-print-sheet .omr-bubble[aria-pressed="true"] { color: #fff; border-color: #222826; background: #222826; }
+.omr-row-result { display: none; }
+.omr-scored .omr-row-result { display: block; grid-column: 2; padding: 2px 3px 4px; font-size: 11px; color: #375649; }
+.omr-scored [data-outcome="wrong"] { color: #973c30; }
+.omr-scored [data-outcome="blank"] { color: #625c4a; }
+.omr-digit-question { margin-top: 3px; padding: 4px; border: 1px solid #bfa29b; color: #7a382f; }
+.omr-digit-head, .omr-digit-column { display: flex; align-items: center; gap: 3px; }
+.omr-digit-head { margin-bottom: 3px; border-bottom: 1px solid #bfa29b; min-height: 22px; }
+.omr-digit-head > *, .omr-digit-column > span { min-width: 18px; font-size: 12px; text-align: center; }
+.omr-digit-column > div { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); flex: 1; }
+.omr-digit-column .omr-bubble { width: calc(100% - 2px); height: 22px; margin: 2px 1px; border-color: #c9a59c; font-size: 11px; color: #7a382f; }
+.omr-key-editor { margin-bottom: 12px; }
+.omr-key-editor > summary { font-size: 19px; font-weight: 750; cursor: pointer; }
+.omr-key-fields { display: grid; gap: 5px; max-height: 235px; margin-block: 8px; overflow: auto; }
+.omr-key-fields > div { display: grid; grid-template-columns: 32px 1fr 1fr; align-items: center; gap: 6px; }
+.omr-key-fields b { text-align: center; font-size: 12px; }
+.omr-key-fields input, .omr-key-fields select { min-height: 36px; padding: 4px 8px; }
+.omr-sheet-controls {
+  display: grid;
+  grid-template-columns: 1.2fr .8fr 1fr;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+.omr-sheet-controls label {
+  display: grid;
+  gap: 5px;
+  align-content: end;
+  font-size: 13px;
+  font-weight: 650;
+}
+.omr-sheet-controls input, .omr-sheet-controls select { min-width: 0; padding-inline: 7px; }

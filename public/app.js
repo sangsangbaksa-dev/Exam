@@ -3,6 +3,7 @@ import {icon, subjectIcons, clockArt,positionClock} from './graphics.js';
 import {prepareAudio,bell,ambience,playChannel,setMix,listenForNoise} from './audio.js';
 import {CHANNELS,PROFILES,normalizeMix} from './noise.js';
 import {studioView} from './studio.js';
+import './scan.js';
 import {landing} from './landing.js';
 import {renderOMR,mountOMR,unmountOMR} from './omr.js';
 
@@ -39,7 +40,7 @@ const rec=id=>data.history.find(s=>s.id===id);
 function notify(msg){const el=document.querySelector('#notice');el.textContent=msg;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>el.textContent='',4200);}
 function go(next){if(location.hash!=='#'+next)location.hash=next;else render();window.scrollTo(0,0);}
 window.addEventListener('hashchange',()=>{page=getPage();detailId=null;render();window.scrollTo(0,0);});
-function navItems(compact=false){const short={home:'홈',practice:'시험 연습',noise:'소음실',omr:'OMR',records:'기록',analysis:'분석'};return nav.map(([id,label,symbol])=>'<button data-go="'+id+'" '+(page===id?'aria-current="page" class="selected"':'')+'>'+icon(symbol)+'<span>'+(compact?short[id]:label)+'</span></button>').join('');}
+function navItems(compact=false){const short={home:'홈',practice:'연습',noise:'소음실',omr:'OMR',records:'기록',analysis:'분석'};return nav.map(([id,label,symbol])=>'<button data-go="'+id+'" '+(page===id?'aria-current="page" class="selected"':'')+'>'+icon(symbol)+'<span>'+(compact?short[id]:label)+'</span></button>').join('');}
 function head(title,action=''){return '<div class="pageHead"><h1>'+title+'</h1>'+action+'</div>';}
 function subjectCards(){return '<div class="subjectGrid" aria-label="연습 과목 선택">'+SUBJECTS.map(s=>'<button class="subject '+(sel().id===s.id?'active':'')+'" data-subject="'+s.id+'" aria-pressed="'+(sel().id===s.id)+'">'+subjectMark(s.id)+(sel().id===s.id?'<span class="tick">'+icon('check',16)+'</span>':'')+'<span><strong>'+s.name+'</strong><small>'+s.minutes+'분 · '+s.questions+'문항</small></span></button>').join('')+'</div>';}
 function empty(title,desc,ic='history'){return '<div class="empty"><span class="emptyIcon">'+icon(ic,27)+'</span><strong>'+title+'</strong><span class="small">'+desc+'</span></div>';}
@@ -110,7 +111,7 @@ function render(){
  if(page==='welcome'){document.title='교시 · 수능 실전 연습실';app.innerHTML=landing(data.active);return;}
  const name=nav.find(([id])=>id===page)[1];
  document.title=name+' · 교시';
- app.innerHTML='<div class="layout"><aside class="sidebar"><button class="brand" data-go="welcome" aria-label="교시 첫 화면"><img src="./mark.svg" alt=""><span><b>교시</b><small>EXAM STUDIO</small></span></button><div class="navTitle">학습 공간</div><nav class="nav" aria-label="주 메뉴">'+navItems()+'</nav><div class="sideFoot"><button data-act="settings">'+icon('settings')+'환경 설정</button><div class="local">'+icon('monitor',17)+(storageError?'저장 공간 확인 필요':'이 기기에 저장')+'</div></div></aside><div><header class="topbar"><span class="crumb">학습 공간 '+icon('chev',13)+' <strong>'+name+'</strong></span><button class="mobileBrand" data-go="welcome"><img src="./mark.svg" alt="">교시</button><div class="topRight"><span class="date">'+icon('calendar',16)+dateFmt(Date.now(),{year:'numeric',month:'long',day:'numeric',weekday:'short'})+'</span><button class="iconBtn mobSettings" data-act="settings" aria-label="환경 설정">'+icon('settings',20)+'</button></div></header><main class="page" id="content" tabindex="-1">'+({home:dashboard,practice,records,analysis,noise:()=>head('고사장 소음실')+studioView(data.settings,previewUntil>Date.now()),omr:renderOMR}[page])()+'</main></div><nav class="mobileNav" aria-label="모바일 메뉴">'+navItems(true)+'</nav></div>';
+ app.innerHTML='<div class="layout"><aside class="sidebar"><button class="brand" data-go="welcome" aria-label="교시 첫 화면"><img src="./mark.svg" alt=""><span><b>교시</b><small>EXAM STUDIO</small></span></button><div class="navTitle">학습 공간</div><nav class="nav" aria-label="주 메뉴">'+navItems()+'</nav><div class="sideFoot"><button data-act="settings">'+icon('settings')+'환경 설정</button><div class="local">'+icon('monitor',17)+(storageError?'저장 공간 확인 필요':'이 기기에 저장')+'</div></div></aside><div><header class="topbar"><span class="crumb">학습 공간 '+icon('chev',13)+' <strong>'+name+'</strong></span><button class="mobileBrand" data-go="welcome"><img src="./mark.svg" alt="">교시</button><div class="topRight"><span class="date">'+icon('calendar',16)+dateFmt(Date.now(),{year:'numeric',month:'long',day:'numeric',weekday:'short'})+'</span><button class="iconBtn mobSettings" data-act="settings" aria-label="환경 설정">'+icon('settings',20)+'</button></div></header><main class="page" id="content" tabindex="-1">'+({home:dashboard,practice,records,analysis,noise:()=>studioView(data.settings,previewUntil>Date.now()),omr:renderOMR}[page])()+'</main></div><nav class="mobileNav" aria-label="모바일 메뉴">'+navItems(true)+'</nav></div>';
  if(page==='omr')mountOMR(app.querySelector('main'));
  const s=data.active||config();positionClock(app,s.start,data.active?elapsedMs(s):0);
 }

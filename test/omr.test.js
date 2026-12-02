@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gradeOMR, identifyPaper, parseAnswerKey, renderOMR } from '../public/omr.js';
+import { gradeOMR, identifyPaper, numericResponse, parseAnswerKey, renderOMR } from '../public/omr.js';
 
 test('parses compact, delimited, and one-answer-per-line keys', () => {
   for (const raw of ['142', '1, 4, 2', '1 4 2', '1\n4\n2', '\uFEFF１,４,２']) {
@@ -46,4 +46,14 @@ test('renders separate paper and answer key file pickers', () => {
   assert.match(markup, /data-paper-file/);
   assert.match(markup, /data-key-file/);
   assert.match(markup, /data-omr-result/);
+});
+
+test('grades mixed answer sheets with valid zero and three-digit answers', () => {
+  const key = parseAnswerKey('3, 0, 123, 9', 4, 1).answers;
+  assert.deepEqual(key, [3, 0, 123, 9]);
+  const marked = [3, numericResponse([null, null, 0]), numericResponse([1, 2, 3]), numericResponse([0, null, 9])];
+  assert.deepEqual(marked, [3, 0, 123, null]);
+  assert.deepEqual(gradeOMR(marked, key, [1, 1, 1, 1], 1).rows.map((row) => row.status), ['correct', 'correct', 'correct', 'blank']);
+  assert.throws(() => parseAnswerKey('3, 1000', 2, 1), /999/);
+  assert.throws(() => parseAnswerKey('0, 3', 2, 1), /1~5/);
 });
