@@ -6,6 +6,7 @@ import {studioView} from './studio.js';
 import './scan.js';
 import {landing} from './landing.js';
 import {renderOMR,mountOMR,unmountOMR} from './omr.js';
+import {OMR_SUBJECTS} from './sheet.js';
 
 const key='gyosi.workspace.v1';
 const defaults=()=>({selected:'korean',config:{},settings:{bell:true,noise:true},active:null,history:[]});
@@ -20,7 +21,7 @@ function read(){
 }
 let data=read();
 function save(){try{localStorage.setItem(key,JSON.stringify(data));storageError=false;}catch{storageError=true;notify('저장 공간을 사용할 수 없어 이번 기록은 이 탭에만 보관됩니다.');}}
-const sub=id=>SUBJECTS.find(s=>s.id===id)||SUBJECTS[0];
+const sub=id=>OMR_SUBJECTS.find(s=>s.id===id)||SUBJECTS[0];
 const sel=()=>sub(data.selected);
 const config=()=>({...sel(),...data.config?.[sel().id]});
 const num=n=>String(n).padStart(2,'0');
@@ -29,7 +30,7 @@ function endAt(start,minutes){const [h,m]=start.split(':').map(Number),v=h*60+m+
 const dateFmt=(d,opts)=>new Intl.DateTimeFormat('ko-KR',{...opts}).format(new Date(d));
 const dateLabel=d=>dateFmt(d,{month:'short',day:'numeric'});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const subjectMark=id=>'<span class="subjectMark '+sub(id).id+'">'+icon(subjectIcons[sub(id).id])+'</span>';
+const subjectMark=id=>'<span class="subjectMark '+sub(id).id+'">'+icon(subjectIcons[sub(id).id]??'book')+'</span>';
 const maxScore=id=>['history','inquiry'].includes(id)?50:100;
 const app=document.querySelector('#app'),dialog=document.querySelector('#dialog');
 const nav=[['home','대시보드','home'],['practice','시험 연습','timer'],['noise','고사장 소음실','sound'],['omr','OMR 채점','list'],['records','학습 기록','history'],['analysis','페이스 분석','pulse']];
@@ -82,7 +83,7 @@ function sessionView(){
  const s=data.active,p=pace(s),running=s.status==='running';
  return head('시험 연습')+'<div class="panes"><section class="panel sessionCard"><div class="sessionFoot"><strong>'+esc(s.title)+'</strong><span class="muted">'+(running?'연습 중':'일시정지')+'</span></div><div class="dialZone">'+clockArt()+'<span class="sessionLabel">남은 시간</span><strong class="countdown" id="remaining">'+time(p.remaining,true)+'</strong></div><div class="actions sessionActions"><button class="primary" data-act="lap" '+(!running||p.completed>=s.questions?'disabled':'')+'>'+icon('flag',17)+(p.completed>=s.questions?'전체 문항 기록됨':currentNumber(s,p.completed)+'번 랩 기록')+'</button><button class="secondary" data-act="toggle">'+icon(running?'pause':'play',15)+(running?'일시정지':'재개')+'</button><button class="secondary" data-act="end">종료</button></div></section><section class="panel"><div class="panelHeader"><h2>문항별 랩타임</h2><b class="mono">'+p.completed+' / '+s.questions+'</b></div><p class="helper">문항당 목표 <b class="mono">'+time(p.target)+'</b></p>'+lapList(s)+'</section></div>';
 }
-function filterBox(){return '<select class="filter" id="filter" aria-label="기록 과목"><option value="all">전체 과목</option>'+SUBJECTS.map(s=>'<option value="'+s.id+'" '+(s.id===filter?'selected':'')+'>'+s.name+'</option>').join('')+'</select>';}
+function filterBox(){return '<select class="filter" id="filter" aria-label="기록 과목"><option value="all">전체 과목</option>'+OMR_SUBJECTS.map(s=>'<option value="'+s.id+'" '+(s.id===filter?'selected':'')+'>'+s.name+'</option>').join('')+'</select>';}
 const filtered=()=>data.history.filter(s=>filter==='all'||s.subjectId===filter);
 function records(){
  const s=detailId&&rec(detailId);if(s)return detail(s);
@@ -192,7 +193,7 @@ document.addEventListener('click',async event=>{
 });
 window.addEventListener('gyosi-omr-save',async e=>{
  const {id,subjectId,title,earned,possible,correct,count,gradedAt}=e.detail||{};
- if(!id||!SUBJECTS.some(s=>s.id===subjectId)||![earned,possible,correct,count].every(Number.isFinite)||possible<=0||earned<0||earned>possible)return;
+ if(!id||!OMR_SUBJECTS.some(s=>s.id===subjectId)||![earned,possible,correct,count].every(Number.isFinite)||possible<=0||earned<0||earned>possible)return;
  const recordId='omr-'+id;
  await change(()=>{
   const record={id:recordId,subjectId,title:String(title||sub(subjectId).name+' OMR 채점'),source:'omr',earned,possible,correct,questions:count,score:earned,endedAt:Number.isFinite(gradedAt)?gradedAt:Date.now(),accumulatedMs:0,laps:[]};

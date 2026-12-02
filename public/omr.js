@@ -1,13 +1,20 @@
-import { SUBJECTS } from './engine.js';
+import {
+  CHOICES, CSAT_REFERENCE, CSAT_SHEETS, DIGITS, OMR_SUBJECTS, PLACES, isChoiceQuestion,
+  numericResponse, questionLabel, questionNumber, questionRange,
+} from './sheet.js';
 
-const CHOICES = [1, 2, 3, 4, 5];
+export { numericResponse } from './sheet.js';
+
 const MAX_QUESTIONS = 100;
 const MAX_PAPER_SIZE = 25 * 1024 * 1024;
-const DRAFT_KEY = 'gyosi.omr.v1';
+const LEGACY_DRAFT_KEY = 'gyosi.omr.v1';
+const FORMAT_KEY = 'gyosi.omr.format';
+const draftKey = (format) => `gyosi.omr.sheet.${format}`;
 const PDF = 'application/pdf';
-const DIGITS = Array.from({ length: 10 }, (_, index) => index);
-const BUBBLES = ['①', '②', '③', '④', '⑤'];
 const DEFAULT_COUNT = 45;
+const isFormat = (format) => format === 'custom' || Object.hasOwn(CSAT_SHEETS, format);
+const sheetFor = (draft) => CSAT_SHEETS[draft.format];
+const choiceRule = (draft) => sheetFor(draft)?.short ?? draft.choiceCount;
 let activeView;
 let database;
 
@@ -15,19 +22,13 @@ const escapeHTML = (value) => String(value).replace(/[&<>"']/g, (character) => (
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[character]);
 
-function answer(value, question, choiceCount) {
-  if (question <= choiceCount) {
+function answer(value, question, rule) {
+  if (isChoiceQuestion(question, rule)) {
     if (/^[1-5]$/.test(String(value))) return Number(value);
     throw new Error(`${question}번 정답은 1~5 중 하나여야 합니다.`);
   }
   if (/^\d{1,3}$/.test(String(value))) return Number(value);
   throw new Error(`${question}번 단답형 정답은 0~999 사이의 정수여야 합니다.`);
-}
-
-export function numericResponse(digits) {
-  const first = digits.findIndex((digit) => digit !== null);
-  if (first === -1 || digits.slice(first).some((digit) => digit === null)) return null;
-  return Number(digits.slice(first).join(''));
 }
 
 function weight(value, question) {
@@ -38,7 +39,7 @@ function weight(value, question) {
   return parsed;
 }
 
-export function parseAnswerKey(text, count, choiceCount = count) {
+export function parseAnswerKey(text, count, rule = count) {
   const normalized = text.normalize('NFKC').replace(/^\uFEFF/, '').trim();
   if (!normalized) throw new Error('정답표를 입력해 주세요.');
   const lines = normalized.split(/\r?\n/).filter((line) => line.trim());
@@ -61,20 +62,21 @@ export function parseAnswerKey(text, count, choiceCount = count) {
       }
       const index = number - 1;
       if (answers[index] !== undefined) throw new Error(`${number}번 문항이 중복되었습니다.`);
-      answers[index] = answer(row[1], number, choiceCount);
+      answers[index] = answer(row[1], number, rule);
       weights[index] = row.length === 3 && row[2] !== '' ? weight(row[2], number) : null;
     }
     return { answers, weights };
   }
 
-  const values = rows.length === 1 && rows[0].length === 1 && choiceCount === count && /^[1-5]+$/.test(rows[0][0])
+  const allChoices = Array.isArray(rule) ? rule.length === 0 : rule === count;
+  const values = rows.length === 1 && rows[0].length === 1 && allChoices && /^[1-5]+$/.test(rows[0][0])
     ? [...rows[0][0]]
     : rows.flat();
   if (values.length !== count) throw new Error(`정답을 ${count}개 입력해 주세요. 현재 ${values.length}개입니다.`);
-  return { answers: values.map((value, index) => answer(value, index + 1, choiceCount)), weights: Array(count).fill(null) };
+  return { answers: values.map((value, index) => answer(value, index + 1, rule)), weights: Array(count).fill(null) };
 }
 
-export function gradeOMR(answers, key, weights, choiceCount = key.length) {
+export function gradeOMR(answers, key, weights, rule = key.length) {
   if (answers.length !== key.length || key.length !== weights.length || !key.length) {
     throw new Error('답안, 정답표, 배점의 문항 수가 일치해야 합니다.');
   }
@@ -87,8 +89,8 @@ export function gradeOMR(answers, key, weights, choiceCount = key.length) {
     const number = index + 1;
     const actual = answers[index] ?? null;
     const marks = Math.round(weight(weights[index], number) * 100);
-    answer(expected, number, choiceCount);
-    if (actual !== null) answer(actual, number, choiceCount);
+    answer(expected, number, rule);
+    if (actual !== null) answer(actual, number, rule);
     maximum += marks;
     let status = 'blank';
     if (actual === expected) {
@@ -106,14 +108,23 @@ export function gradeOMR(answers, key, weights, choiceCount = key.length) {
   return { points: points / 100, maximum: maximum / 100, correct, wrong, blank, rows };
 }
 
-function emptyDraft(count = DEFAULT_COUNT) {
+function emptyDraft(format = 'korean', count = DEFAULT_COUNT, choiceCount = count) {
+  const sheet = CSAT_SHEETS[format];
+  if (sheet) {
+    count = sheet.count;
+    choiceCount = count - (sheet.short?.length ?? 0);
+  }
   return {
     id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    format,
     title: '',
-    subjectId: SUBJECTS[0].id,
+    subjectId: sheet?.subjectId ?? (sheet ? format : OMR_SUBJECTS[0].id),
+    name: '',
+    candidate: Array(8).fill(null),
+    booklet: null,
     gradedAt: null,
     count,
-    choiceCount: count,
+    choiceCount,
     digits: Array.from({ length: count }, () => [null, null, null]),
     answers: Array(count).fill(null),
     key: Array(count).fill(null),
@@ -123,43 +134,68 @@ function emptyDraft(count = DEFAULT_COUNT) {
   };
 }
 
-function loadDraft() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(DRAFT_KEY));
-    const count = saved?.count;
-    if (!Number.isInteger(count) || count < 1 || count > MAX_QUESTIONS) return emptyDraft();
-    const draft = emptyDraft(count);
-    if (Number.isInteger(saved.choiceCount) && saved.choiceCount >= 0 && saved.choiceCount <= count) draft.choiceCount = saved.choiceCount;
-    if (typeof saved.id === 'string' && saved.id) draft.id = saved.id;
-    if (typeof saved.title === 'string') draft.title = saved.title.slice(0, 80);
-    if (SUBJECTS.some(({ id }) => id === saved.subjectId)) draft.subjectId = saved.subjectId;
-    if (Number.isFinite(saved.gradedAt) && saved.gradedAt > 0) draft.gradedAt = saved.gradedAt;
-    for (let index = 0; index < count; index += 1) {
-      if (CHOICES.includes(saved.answers?.[index])) draft.answers[index] = saved.answers[index];
-      const expected = saved.key?.[index];
-      if (expected !== null && expected !== undefined) {
-        try { draft.key[index] = answer(expected, index + 1, draft.choiceCount); } catch {}
-      }
-      const digits = saved.digits?.[index];
-      if (Array.isArray(digits) && digits.length === 3) {
-        draft.digits[index] = digits.map((digit) => DIGITS.includes(digit) ? digit : null);
-      }
-      try {
-        draft.weights[index] = weight(saved.weights?.[index], index + 1);
-      } catch {
-        continue;
-      }
+function restoreDraft(saved, format) {
+  const count = saved?.count;
+  if (!Number.isInteger(count) || count < 1 || count > MAX_QUESTIONS) return emptyDraft(format);
+  const choiceCount = Number.isInteger(saved.choiceCount) && saved.choiceCount >= 0 && saved.choiceCount <= count
+    ? saved.choiceCount : count;
+  const draft = emptyDraft(format, count, choiceCount);
+  if (draft.count !== count || draft.choiceCount !== choiceCount) return draft;
+  if (typeof saved.id === 'string' && saved.id) draft.id = saved.id;
+  if (typeof saved.title === 'string') draft.title = saved.title.slice(0, 80);
+  if (OMR_SUBJECTS.some(({ id }) => id === saved.subjectId)) draft.subjectId = saved.subjectId;
+  if (typeof saved.name === 'string') draft.name = saved.name.slice(0, 30);
+  if (Array.isArray(saved.candidate) && saved.candidate.length === 8) {
+    draft.candidate = saved.candidate.map((digit, index) => DIGITS.includes(digit) && (index > 0 || digit > 0) ? digit : null);
+  }
+  if (['odd', 'even'].includes(saved.booklet)) draft.booklet = saved.booklet;
+  if (Number.isFinite(saved.gradedAt) && saved.gradedAt > 0) draft.gradedAt = saved.gradedAt;
+  const rule = choiceRule(draft);
+  for (let index = 0; index < count; index += 1) {
+    if (CHOICES.includes(saved.answers?.[index])) draft.answers[index] = saved.answers[index];
+    const expected = saved.key?.[index];
+    if (expected !== null && expected !== undefined) {
+      try { draft.key[index] = answer(expected, index + 1, rule); } catch {}
     }
-    draft.graded = saved.graded === true && draft.key.every((value) => value !== null);
-    draft.review = draft.graded && saved.review === true;
-    return draft;
+    const digits = saved.digits?.[index];
+    if (Array.isArray(digits) && digits.length === 3) {
+      draft.digits[index] = digits.map((digit, place) => DIGITS.includes(digit)
+        && (format !== 'math' || place > 0 || digit > 0) ? digit : null);
+    }
+    try { draft.weights[index] = weight(saved.weights?.[index], index + 1); } catch {}
+  }
+  draft.graded = saved.graded === true && draft.key.every((value) => value !== null);
+  draft.review = draft.graded && saved.review === true;
+  return draft;
+}
+
+function loadDraft(format) {
+  try {
+    const selected = format ?? localStorage.getItem(FORMAT_KEY);
+    if (isFormat(selected)) {
+      const saved = JSON.parse(localStorage.getItem(draftKey(selected)));
+      if (saved) return restoreDraft(saved, selected);
+      if (selected !== 'custom') return emptyDraft(selected);
+    }
+    const legacy = JSON.parse(localStorage.getItem(LEGACY_DRAFT_KEY));
+    if (legacy) {
+      return restoreDraft(legacy, 'custom');
+    }
   } catch {
-    return emptyDraft();
+    return emptyDraft(format);
+  }
+  return emptyDraft(format);
+}
+
+function restoredResult(draft) {
+  if (draft.graded) {
+    return gradeOMR(markedAnswers(draft), draft.key, draft.weights, choiceRule(draft));
   }
 }
 
 function markedAnswers(draft) {
-  return draft.answers.map((choice, index) => index < draft.choiceCount ? choice : numericResponse(draft.digits[index]));
+  const rule = choiceRule(draft);
+  return draft.answers.map((choice, index) => isChoiceQuestion(index + 1, rule) ? choice : numericResponse(draft.digits[index]));
 }
 
 function openDatabase() {
@@ -208,10 +244,40 @@ export async function identifyPaper(blob) {
 
 export function renderOMR() {
   return `<div class="omr" data-omr>
-    <header class="omr-heading"><div><p class="omr-eyebrow">실전 연습</p><h1>OMR 채점</h1>
-      <p>시험지를 열고 답안을 마킹한 뒤, 정답표를 입력해 채점하세요.</p></div></header>
+    <header class="omr-heading">
+      <div><h1>수능 OMR</h1><p>답안지에 마킹하고 정답표로 채점하세요.</p></div>
+      <a class="omr-reference" href="${CSAT_REFERENCE}" target="_blank" rel="noopener">2027학년도 답안지 견본 ↗</a>
+    </header>
     <div class="omr-status" data-omr-message role="status"></div>
     <div class="omr-grid">
+      <section class="omr-card omr-sheet" aria-labelledby="omr-sheet-title">
+        <div class="omr-toolbar">
+          <label>영역<select data-format>
+            ${Object.entries(CSAT_SHEETS).map(([id, {label, area}]) => `<option value="${id}">${label ?? area}</option>`).join('')}
+            <option value="custom">직접 설정</option>
+          </select></label>
+          <div class="omr-custom-controls" data-custom-controls hidden>
+            <label>문항 수 <input type="number" min="1" max="${MAX_QUESTIONS}" step="1" data-count></label>
+            <label>객관식 문항 수 <input type="number" min="0" max="${MAX_QUESTIONS}" step="1" data-choice-count></label>
+          </div>
+          <div class="omr-actions">
+            <button class="omr-button" type="button" data-action="scan-sheet">인쇄 · 사진 인식</button>
+            <button class="omr-button omr-primary" type="button" data-action="open-key">정답표 · 채점</button>
+          </div>
+        </div>
+        <div class="omr-form" data-omr-form>
+          <header class="omr-form-head">
+            <div data-sheet-heading></div><p class="omr-progress" data-omr-progress aria-live="polite"></p>
+          </header>
+          <div class="omr-form-body">
+            <div data-candidate-panel></div>
+            <div class="omr-answer-area">
+              <p class="omr-numeric-note" data-math-guide hidden>단답형은 자릿수에 맞춰 마킹하세요. 98은 십에 9, 일에 8을 표시합니다.</p>
+              <div data-omr-rows></div>
+            </div>
+          </div>
+        </div>
+      </section>
       <div class="omr-column">
         <section class="omr-card omr-paper" aria-labelledby="omr-paper-title">
           <div class="omr-section-title"><h2 id="omr-paper-title">시험지</h2><label class="omr-button omr-upload">
@@ -224,7 +290,7 @@ export function renderOMR() {
           <details class="omr-key-editor" data-key-editor>
           <summary id="omr-key-title">정답표 편집</summary>
           <div class="omr-key-fields" data-key-fields></div>
-          <p class="omr-hint">시험지에 대응하는 별도 정답표를 사용하세요. 기본 배점은 문항당 1점입니다.</p>
+          <p class="omr-hint" data-key-hint></p>
           <details class="omr-import"><summary>정답표 붙여넣기 또는 파일 가져오기</summary>
             <label for="omr-pasted-key">쉼표나 줄바꿈으로 구분한 정답 또는 문항, 정답, 배점 순서</label>
             <textarea id="omr-pasted-key" rows="4" data-key-text placeholder="1, 4, 2, 5, …"></textarea>
@@ -244,78 +310,152 @@ export function renderOMR() {
           </div>
           <div data-omr-result class="omr-result" aria-live="polite"></div>
           <div class="omr-record" data-record hidden>
-            <label>과목<select data-record-subject>${SUBJECTS.map(({ id, name }) => `<option value="${id}">${name}</option>`).join('')}</select></label>
-            <label>기록 이름<input type="text" maxlength="80" data-record-title placeholder="예: 6월 모의고사"></label>
+            <label>과목<select data-record-subject>${OMR_SUBJECTS.map(({ id, name }) => `<option value="${id}">${name}</option>`).join('')}</select></label>
+            <label>기록 이름<input type="text" maxlength="80" data-record-title placeholder="6월 모의고사"></label>
             <button type="button" class="omr-button" data-action="save-record">학습 기록에 저장</button>
           </div>
         </section>
       </div>
-      <section class="omr-card omr-sheet" aria-labelledby="omr-sheet-title">
-        <div class="omr-section-title">
-          <div><h2 id="omr-sheet-title">답안지</h2><p class="omr-hint" data-omr-progress></p></div>
-          <button class="omr-button" type="button" data-action="scan-sheet">종이 답안지 인식</button>
-        </div>
-        <div class="omr-sheet-controls">
-          <label>답안지 형식<select data-format>
-            <option value="choice">객관식</option><option value="math">수학형 · 22 + 8</option><option value="custom">직접 설정</option>
-          </select></label>
-          <label>문항 수 <input type="number" min="1" max="${MAX_QUESTIONS}" step="1" data-count></label>
-          <label>객관식 문항 수 <input type="number" min="0" max="${MAX_QUESTIONS}" step="1" data-choice-count></label>
-        </div>
-        <div class="omr-print-sheet">
-          <header class="omr-print-head"><strong>답 안 지</strong><span>한 문항에 하나만 표시하세요</span></header>
-          <div data-omr-rows></div>
-        </div>
-      </section>
     </div>
+  </div>`;
+}
+
+function candidatePanel(draft, sheet) {
+  const columns = draft.candidate.map((value, column) => `<div class="omr-id-column">
+    <input aria-label="수험번호 ${column + 1}번째 자리" type="text" inputmode="numeric" maxlength="1"
+      data-id-column="${column}" value="${value ?? ''}">
+    ${DIGITS.map((digit) => column === 0 && digit === 0 ? '<span class="omr-empty-bubble" aria-hidden="true"></span>' :
+    `<button type="button" class="omr-bubble" data-action="candidate" data-id-column="${column}" data-id-digit="${digit}"
+      aria-pressed="${value === digit}" aria-label="수험번호 ${column + 1}번째 자리 ${digit}"><span>${digit}</span></button>`).join('')}
+    </div>`).join('');
+  return `<details class="omr-identity" ${matchMedia('(min-width: 940px)').matches ? 'open' : ''}>
+    <summary>수험 정보</summary>
+    <label class="omr-candidate-name">성명<input type="text" maxlength="30" autocomplete="off" data-candidate-name value="${escapeHTML(draft.name)}"></label>
+    <div class="omr-id" role="group" aria-label="수험번호">
+      <div class="omr-form-label">수험번호</div><div class="omr-id-grid">${columns}</div>
+    </div>
+    ${sheet.hasBooklet ? `<div class="omr-booklet" role="group" aria-label="문형"><span class="omr-form-label">문형</span>
+      ${[['odd', '홀수형'], ['even', '짝수형']].map(([type, label]) =>
+      `<button type="button" class="omr-bubble" data-action="booklet" data-booklet="${type}" aria-pressed="${draft.booklet === type}">${label}<span aria-hidden="true"></span></button>`).join('')}
+    </div>` : ''}
+  </details>`;
+}
+
+function choiceRow(draft, sheet, number) {
+  const index = number - 1;
+  const label = questionLabel(sheet, number);
+  return `<div class="omr-choice-row" data-row="${index}" ${questionNumber(sheet, number) % 5 === 0 ? 'data-row-divider' : ''}>
+    <b>${questionNumber(sheet, number)}</b>
+    <div class="omr-bubbles" role="group" aria-label="${label} 답안">
+      ${CHOICES.map((choice) => `<button type="button" class="omr-bubble" aria-label="${label} 답안 ${choice}"
+        aria-pressed="${draft.answers[index] === choice}" data-mark="${index}" data-choice="${choice}"><span>${choice}</span></button>`).join('')}
+    </div><span class="omr-row-result" data-row-result></span>
+  </div>`;
+}
+
+function digitQuestion(draft, number) {
+  const index = number - 1;
+  const digits = draft.digits[index];
+  return `<div class="omr-digit-question" data-row="${index}">
+    <div class="omr-digit-head"><b>${number}번</b><output aria-label="${number}번 입력한 답" data-digit-value="${index}">${numericResponse(digits) ?? '—'}</output></div>
+    <div class="omr-digit-places">${PLACES.map((place, column) => `<div class="omr-digit-column" role="group" aria-label="${number}번 ${place}의 자리">
+      <span class="omr-form-label" aria-hidden="true">${place}</span>
+      ${DIGITS.map((digit) => draft.format === 'math' && column === 0 && digit === 0 ? '<span class="omr-empty-bubble" aria-hidden="true"></span>' :
+      `<button type="button" class="omr-bubble" aria-label="${number}번 ${place}의 자리 ${digit}" aria-pressed="${digits[column] === digit}"
+        data-digit-question="${index}" data-column="${column}" data-digit="${digit}"><span>${digit}</span></button>`).join('')}
+    </div>`).join('')}</div>
+    <span class="omr-row-result" data-row-result></span>
   </div>`;
 }
 
 function paintRows(view) {
   const { root, draft, result } = view;
-  const rows = draft.answers.map((_, index) => index).filter((index) =>
-    !result || !draft.review || result.rows[index].status !== 'correct',
-  );
-  const group = (indexes, row) => indexes.map(row).join('');
-  const choiceRows = group(rows.filter((index) => index < draft.choiceCount), (index) => {
-    const number = index + 1;
-    return `<div class="omr-print-row" data-row="${index}"><b>${number}</b>
-      <div class="omr-bubbles" role="group" aria-label="${number}번 답안">
-        ${CHOICES.map((choice) => `<button type="button" class="omr-bubble" aria-label="${number}번 답안 ${choice}" aria-pressed="${draft.answers[index] === choice}" data-mark="${index}" data-choice="${choice}">${BUBBLES[choice - 1]}</button>`).join('')}
-      </div><span class="omr-row-result" data-row-result></span></div>`;
-  });
-  const digitRows = group(rows.filter((index) => index >= draft.choiceCount), (index) => {
-    const number = index + 1;
-    return `<div class="omr-digit-question" data-row="${index}"><div class="omr-digit-head"><b>${number}</b><span data-digit-value="${index}">${numericResponse(draft.digits[index]) ?? '—'}</span><span class="omr-row-result" data-row-result></span></div>
-      ${['백', '십', '일'].map((place, column) => `<div class="omr-digit-column"><span>${place}</span><div role="group" aria-label="${number}번 ${place}의 자리">
-        ${DIGITS.map((digit) => `<button type="button" class="omr-bubble" aria-label="${number}번 ${place}의 자리 ${digit}" aria-pressed="${draft.digits[index][column] === digit}" data-digit-question="${index}" data-column="${column}" data-digit="${digit}">${digit}</button>`).join('')}
-      </div></div>`).join('')}
-    </div>`;
-  });
-  root.querySelector('[data-omr-rows]').innerHTML = rows.length
-    ? `${choiceRows ? `<section><h3>객관식</h3><div class="omr-choice-grid">${choiceRows}</div></section>` : ''}
-      ${digitRows ? `<section><h3>단답형</h3><div class="omr-digit-grid">${digitRows}</div></section>` : ''}`
-    : '<p>복습할 문항이 없습니다.</p>';
+  const sheet = sheetFor(draft);
+  const visible = (number) => !draft.review || result.rows[number - 1].status !== 'correct';
+  const choices = ({ title, columns }) => {
+    const tables = columns.map(({ first, last }) => {
+      const rows = questionRange(first, last).filter(visible);
+      return rows.length ? `<div class="omr-choice-table">
+        <div class="omr-choice-header"><span>문번</span><span>답란</span></div>
+        ${rows.map((number) => choiceRow(draft, sheet, number)).join('')}
+      </div>` : '';
+    }).filter(Boolean);
+    return tables.length ? `<section class="omr-choice-group">${title ? `<h3>${title}</h3>` : ''}
+      <div class="omr-choice-columns" data-columns="${tables.length}">${tables.join('')}</div></section>` : '';
+  };
+  const short = (numbers) => {
+    const rows = numbers.filter(visible);
+    return rows.length ? `<div class="omr-short-block" style="--short-count:${rows.length}">${rows.map((number) => digitQuestion(draft, number)).join('')}</div>` : '';
+  };
+  let content;
+  if (sheet?.short) {
+    const [common, elective] = sheet.groups;
+    const [first, second, third] = sheet.shortBlocks;
+    const top = choices(common) + short(first.numbers);
+    const bottom = short(second.numbers) + choices(elective) + short(third.numbers);
+    content = `${top ? `<div class="omr-math-top">${top}</div>` : ''}
+      ${bottom ? `<div class="omr-math-bottom">${bottom}</div>` : ''}`.trim();
+  } else if (sheet) {
+    const groups = sheet.groups.map(choices).join('');
+    content = groups ? `<div class="omr-standard-groups">${groups}</div>` : '';
+  } else {
+    const columns = questionRange(1, Math.ceil(draft.choiceCount / 20)).map((column) =>
+      ({ first: (column - 1) * 20 + 1, last: Math.min(column * 20, draft.choiceCount) }));
+    content = choices({ title: '객관식', columns }) + short(questionRange(draft.choiceCount + 1, draft.count));
+  }
+  root.querySelector('[data-omr-rows]').innerHTML = content || '<p class="omr-hint">복습할 문항이 없습니다.</p>';
   paintResults(view);
 }
 
+function paintSheet(view) {
+  const { root, draft } = view;
+  const sheet = sheetFor(draft);
+  const form = root.querySelector('[data-omr-form]');
+  form.dataset.layout = draft.format;
+  form.style.setProperty('--sheet-color', sheet?.color ?? '#19634d');
+  root.querySelector('[data-math-guide]').hidden = !sheet?.short;
+  root.querySelector('[data-sheet-heading]').innerHTML = sheet
+    ? `<p>2027학년도 수능형 연습 답안지</p><h2 id="omr-sheet-title"><span class="omr-period">${sheet.period}</span> 교시 <strong>${sheet.area} 영역</strong></h2>`
+    : '<h2 id="omr-sheet-title">직접 설정 답안지</h2>';
+  const candidate = root.querySelector('[data-candidate-panel]');
+  candidate.hidden = !sheet;
+  candidate.innerHTML = sheet ? candidatePanel(draft, sheet) : '';
+  paintRows(view);
+}
+
 function paintKey({ root, draft }) {
+  const sheet = sheetFor(draft);
+  const rule = choiceRule(draft);
+  root.querySelector('[data-key-hint]').textContent = sheet?.selectionSize
+    ? '제1선택과 제2선택 순으로 입력하세요. 번호를 포함한 파일에서는 1~40번을 사용합니다. 기본 배점은 문항당 1점입니다.'
+    : '시험지에 맞는 정답표를 사용하세요. 기본 배점은 문항당 1점입니다.';
   root.querySelector('[data-key-fields]').innerHTML = draft.key.map((value, index) => {
     const number = index + 1;
-    const keyInput = index < draft.choiceCount
-      ? `<select aria-label="${number}번 정답" data-answer-key="${index}"><option value="">—</option>
+    const label = questionLabel(sheet, number);
+    const keyInput = isChoiceQuestion(number, rule)
+      ? `<select aria-label="${label} 정답" data-answer-key="${index}"><option value="">—</option>
          ${CHOICES.map((choice) => `<option value="${choice}" ${value === choice ? 'selected' : ''}>${choice}</option>`).join('')}</select>`
-      : `<input aria-label="${number}번 단답형 정답" type="number" min="0" max="999" step="1" value="${value ?? ''}" data-answer-key="${index}">`;
-    return `<div><b>${number}</b>${keyInput}<input aria-label="${number}번 배점" type="number" min="0.01" max="100" step="0.01" value="${draft.weights[index]}" data-weight="${index}"></div>`;
+      : `<input aria-label="${label} 단답형 정답" type="number" min="0" max="999" step="1" value="${value ?? ''}" data-answer-key="${index}">`;
+    return `<div><b>${label}</b>${keyInput}<input aria-label="${label} 배점" type="number" min="0.01" max="100" step="0.01" value="${draft.weights[index]}" data-weight="${index}"></div>`;
   }).join('');
 }
 
 function paintFormat({ root, draft }) {
+  root.querySelector('[data-format]').value = draft.format;
+  root.querySelector('[data-custom-controls]').hidden = draft.format !== 'custom';
   root.querySelector('[data-count]').value = draft.count;
   const choiceCountInput = root.querySelector('[data-choice-count]');
   choiceCountInput.value = draft.choiceCount;
   choiceCountInput.max = draft.count;
   root.querySelector('[data-action="scan-sheet"]').disabled = draft.choiceCount === 0;
+}
+
+function paintDraft(view) {
+  paintFormat(view);
+  paintSheet(view);
+  paintKey(view);
+  view.root.querySelector('[data-record-subject]').value = view.draft.subjectId;
+  view.root.querySelector('[data-record-title]').value = view.draft.title;
 }
 
 function paintResults({ root, draft, result }) {
@@ -348,7 +488,8 @@ function message(view, value, error = false) {
 
 function stashDraft(view) {
   try {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(view.draft));
+    localStorage.setItem(draftKey(view.draft.format), JSON.stringify(view.draft));
+    localStorage.setItem(FORMAT_KEY, view.draft.format);
   } catch {
     message(view, '브라우저에 답안을 저장할 수 없습니다. 화면을 닫기 전에 기록을 확인하세요.', true);
   }
@@ -388,7 +529,7 @@ function updateDraft(view) {
 }
 
 function importKey(view, text) {
-  const parsed = parseAnswerKey(text, view.draft.count, view.draft.choiceCount);
+  const parsed = parseAnswerKey(text, view.draft.count, choiceRule(view.draft));
   view.draft.key = parsed.answers;
   view.draft.weights = view.draft.weights.map((value, index) => parsed.weights[index] ?? value);
   message(view, `${parsed.answers.length}문항의 정답표를 적용했습니다.`);
@@ -427,6 +568,28 @@ async function deletePaper(view) {
   }
 }
 
+function markCandidate(view, column, value) {
+  view.draft.candidate[column] = value;
+  const input = view.root.querySelector(`input[data-id-column="${column}"]`);
+  input.value = value ?? '';
+  for (const button of input.parentElement.querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(Number(button.dataset.idDigit) === value));
+  }
+  stashDraft(view);
+}
+
+function candidateInput(view, input) {
+  if (input.matches('[data-candidate-name]')) {
+    view.draft.name = input.value.slice(0, 30);
+    stashDraft(view);
+  } else if (input.matches('input[data-id-column]')) {
+    const column = Number(input.dataset.idColumn);
+    const value = input.value.normalize('NFKC');
+    const digit = /^[0-9]$/.test(value) && (column > 0 || value !== '0') ? Number(value) : null;
+    markCandidate(view, column, digit);
+  }
+}
+
 async function handleClick(view, event) {
   const button = event.target.closest('button[data-action], button[data-mark], button[data-digit]');
   if (!button) return;
@@ -449,7 +612,7 @@ async function handleClick(view, event) {
     const digit = Number(button.dataset.digit);
     const digits = draft.digits[index];
     digits[column] = digits[column] === digit ? null : digit;
-    for (const bubble of button.parentElement.children) {
+    for (const bubble of button.parentElement.querySelectorAll('[data-digit]')) {
       bubble.setAttribute('aria-pressed', String(Number(bubble.dataset.digit) === digits[column]));
     }
     root.querySelector(`[data-digit-value="${index}"]`).textContent = numericResponse(digits) ?? '—';
@@ -459,11 +622,30 @@ async function handleClick(view, event) {
   }
 
   switch (button.dataset.action) {
+    case 'candidate': {
+      const column = Number(button.dataset.idColumn);
+      const digit = Number(button.dataset.idDigit);
+      markCandidate(view, column, draft.candidate[column] === digit ? null : digit);
+      break;
+    }
+    case 'booklet':
+      draft.booklet = draft.booklet === button.dataset.booklet ? null : button.dataset.booklet;
+      for (const type of button.parentElement.querySelectorAll('button')) {
+        type.setAttribute('aria-pressed', String(type.dataset.booklet === draft.booklet));
+      }
+      stashDraft(view);
+      break;
     case 'scan-sheet':
       window.dispatchEvent(new CustomEvent('gyosi-open-scan', {
-        detail: { count: draft.count, choiceCount: draft.choiceCount },
+        detail: { form: sheetFor(draft) ?? draft.choiceCount, draftId: draft.id },
       }));
       break;
+    case 'open-key': {
+      const editor = root.querySelector('[data-key-editor]');
+      editor.open = true;
+      editor.querySelector('summary').focus();
+      break;
+    }
     case 'apply-key':
       importKey(view, root.querySelector('[data-key-text]').value);
       break;
@@ -480,9 +662,9 @@ async function handleClick(view, event) {
       if (missing !== -1) {
         root.querySelector("[data-key-editor]").open = true;
         root.querySelector(`[data-answer-key="${missing}"]`)?.focus();
-        throw new Error(`${missing + 1}번 정답이 비어 있습니다. 정답표를 모두 입력해 주세요.`);
+        throw new Error(`${questionLabel(sheetFor(draft), missing + 1)} 정답이 비어 있습니다. 정답표를 모두 입력해 주세요.`);
       }
-      view.result = gradeOMR(markedAnswers(draft), draft.key, draft.weights, draft.choiceCount);
+      view.result = gradeOMR(markedAnswers(draft), draft.key, draft.weights, choiceRule(draft));
       draft.graded = true;
       draft.gradedAt = Date.now();
       message(view, '채점을 완료했습니다.');
@@ -493,7 +675,7 @@ async function handleClick(view, event) {
     case 'save-record': {
       if (!view.result) break;
       const { points, maximum, correct } = view.result;
-      const subject = SUBJECTS.find(({ id }) => id === draft.subjectId);
+      const subject = OMR_SUBJECTS.find(({ id }) => id === draft.subjectId);
       const detail = {
         id: draft.id,
         subjectId: draft.subjectId,
@@ -516,16 +698,15 @@ async function handleClick(view, event) {
       break;
     case 'reset':
       if (window.confirm('답안, 정답표, 배점과 채점 결과를 지울까요?')) {
-        view.draft = emptyDraft(draft.count);
-        view.draft.choiceCount = draft.choiceCount;
+        view.draft = {
+          ...emptyDraft(draft.format, draft.count, draft.choiceCount),
+          name: draft.name, candidate: draft.candidate, booklet: draft.booklet,
+        };
         view.result = undefined;
         root.querySelector('[data-key-text]').value = '';
         root.querySelector('#omr-common-weight').value = '1';
-        root.querySelector('[data-record-subject]').value = view.draft.subjectId;
-        root.querySelector('[data-record-title]').value = '';
         message(view, '답안과 정답표를 초기화했습니다.');
-        paintRows(view);
-        paintKey(view);
+        paintDraft(view);
         stashDraft(view);
       }
       break;
@@ -547,13 +728,20 @@ async function handleChange(view, event) {
     input.value = '';
     if (file) {
       if (file.size > 128 * 1024) throw new Error('128KB 이하의 CSV 또는 TXT 정답표를 선택해 주세요.');
+      const task = ++view.keyTask;
       const text = await file.text();
-      if (activeView === view) importKey(view, text);
+      if (activeView === view && view.draft === draft && task === view.keyTask) importKey(view, text);
     }
   } else if (input.matches('[data-format]')) {
-    if (input.value === 'math') changeFormat(view, 30, 22);
-    if (input.value === 'choice') changeFormat(view, draft.count, draft.count);
-    if (input.value === 'custom') root.querySelector('[data-choice-count]').focus();
+    if (!isFormat(input.value) || input.value === draft.format) return;
+    stashDraft(view);
+    view.draft = loadDraft(input.value);
+    view.result = restoredResult(view.draft);
+    root.querySelector('[data-key-text]').value = '';
+    root.querySelector('#omr-common-weight').value = '1';
+    message(view, '');
+    paintDraft(view);
+    stashDraft(view);
   } else if (input.matches('[data-count]')) {
     const count = Number(input.value);
     if (!Number.isInteger(count) || count < 1 || count > MAX_QUESTIONS) {
@@ -561,18 +749,16 @@ async function handleChange(view, event) {
       throw new Error(`문항 수는 1~${MAX_QUESTIONS} 사이의 정수로 입력해 주세요.`);
     }
     const choiceCount = draft.choiceCount === draft.count ? count : Math.min(count, draft.choiceCount);
-    changeFormat(view, count, choiceCount);
-    syncFormat(view);
+    resizeCustom(view, count, choiceCount);
   } else if (input.matches('[data-choice-count]')) {
     const choiceCount = Number(input.value);
     if (input.value === '' || !Number.isInteger(choiceCount) || choiceCount < 0 || choiceCount > draft.count) {
       input.value = draft.choiceCount;
       throw new Error(`객관식 문항 수는 0~${draft.count} 사이의 정수로 입력해 주세요.`);
     }
-    changeFormat(view, draft.count, choiceCount);
-    syncFormat(view);
+    resizeCustom(view, draft.count, choiceCount);
   } else if (input.matches('[data-record-subject]')) {
-    if (SUBJECTS.some(({ id }) => id === input.value)) draft.subjectId = input.value;
+    if (OMR_SUBJECTS.some(({ id }) => id === input.value)) draft.subjectId = input.value;
     stashDraft(view);
   } else if (input.matches('[data-record-title]')) {
     draft.title = input.value.slice(0, 80);
@@ -580,7 +766,7 @@ async function handleChange(view, event) {
   } else if (input.matches('[data-answer-key]')) {
     const index = Number(input.dataset.answerKey);
     try {
-      draft.key[index] = input.value === '' ? null : answer(input.value, index + 1, draft.choiceCount);
+      draft.key[index] = input.value === '' ? null : answer(input.value, index + 1, choiceRule(draft));
     } catch (error) {
       input.value = draft.key[index] ?? '';
       throw error;
@@ -600,15 +786,7 @@ async function handleChange(view, event) {
   }
 }
 
-function syncFormat(view) {
-  const { root, draft } = view;
-  const format = draft.choiceCount === draft.count ? 'choice'
-    : draft.count === 30 && draft.choiceCount === 22 ? 'math' : 'custom';
-  root.querySelector('[data-format]').value = format;
-  paintFormat(view);
-}
-
-function changeFormat(view, count, choiceCount) {
+function resizeCustom(view, count, choiceCount) {
   const { draft } = view;
   if (count === draft.count && choiceCount === draft.choiceCount) return;
   const losesMark = draft.answers.some((choice, index) => {
@@ -618,7 +796,7 @@ function changeFormat(view, count, choiceCount) {
     return ((removed || changed) && marked) || (removed && draft.weights[index] !== 1);
   });
   if (losesMark && !window.confirm('바뀌는 문항의 기존 답안과 정답을 지울까요?')) {
-    syncFormat(view);
+    paintFormat(view);
     return;
   }
   const resized = {
@@ -655,29 +833,31 @@ export function mountOMR(container) {
   unmountOMR();
   if (!root) return;
   const draft = loadDraft();
-  const result = draft.graded ? gradeOMR(markedAnswers(draft), draft.key, draft.weights, draft.choiceCount) : undefined;
+  const result = restoredResult(draft);
   const controller = new AbortController();
-  const view = { root, draft, result, controller, paperTask: 0 };
+  const view = { root, draft, result, controller, paperTask: 0, keyTask: 0 };
   activeView = view;
-  syncFormat(view);
-  paintKey(view);
-  root.querySelector('[data-record-subject]').value = draft.subjectId;
-  root.querySelector('[data-record-title]').value = draft.title;
-  paintRows(view);
+  paintDraft(view);
   const report = (error) => {
     if (activeView === view) message(view, error.message || '작업을 완료할 수 없습니다.', true);
   };
   root.addEventListener('click', (event) => handleClick(view, event).catch(report), { signal: controller.signal });
   root.addEventListener('change', (event) => handleChange(view, event).catch(report), { signal: controller.signal });
+  root.addEventListener('input', (event) => candidateInput(view, event.target), { signal: controller.signal });
   window.addEventListener('gyosi-scan-answers', (event) => {
-    const answers = event.detail?.answers;
-    if (!Array.isArray(answers) || answers.length !== view.draft.choiceCount
-      || answers.some((value) => value !== null && !CHOICES.includes(value))) {
-      report(new Error('스캔한 답안과 현재 객관식 문항 수가 일치해야 합니다.'));
+    const { rows, draftId } = event.detail ?? {};
+    const { draft } = view;
+    const sheet = sheetFor(draft);
+    const rule = choiceRule(draft);
+    if (draftId !== draft.id || !Array.isArray(rows) || rows.length !== (sheet?.count ?? draft.choiceCount)) {
+      report(new Error('스캔한 답안과 현재 답안지 형식을 확인해 주세요.'));
       return;
     }
-    answers.forEach((choice, index) => { view.draft.answers[index] = choice; });
-    message(view, '종이 답안지에서 인식한 객관식 답안을 반영했습니다.');
+    rows.forEach((row, index) => {
+      if (isChoiceQuestion(index + 1, rule)) draft.answers[index] = row.answer;
+      else draft.digits[index] = row.digits;
+    });
+    message(view, '종이 답안지에서 확인한 답안을 반영했습니다.');
     updateDraft(view);
     paintRows(view);
   }, { signal: controller.signal });

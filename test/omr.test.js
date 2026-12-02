@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gradeOMR, identifyPaper, numericResponse, parseAnswerKey, renderOMR } from '../public/omr.js';
+import { CSAT_SHEETS, MATH_SHORT, questionRange } from '../public/sheet.js';
 
 test('parses compact, delimited, and one-answer-per-line keys', () => {
   for (const raw of ['142', '1, 4, 2', '1 4 2', '1\n4\n2', '\uFEFF１,４,２']) {
@@ -56,4 +57,26 @@ test('grades mixed answer sheets with valid zero and three-digit answers', () =>
   assert.deepEqual(gradeOMR(marked, key, [1, 1, 1, 1], 1).rows.map((row) => row.status), ['correct', 'correct', 'correct', 'blank']);
   assert.throws(() => parseAnswerKey('3, 1000', 2, 1), /999/);
   assert.throws(() => parseAnswerKey('0, 3', 2, 1), /1~5/);
+});
+
+test('each CSAT layout covers its questions exactly once', () => {
+  for (const sheet of Object.values(CSAT_SHEETS)) {
+    const choice = sheet.groups.flatMap(({ columns }) => columns.flatMap(({ first, last }) => questionRange(first, last)));
+    const short = (sheet.shortBlocks ?? []).flatMap(({ numbers }) => numbers);
+    assert.deepEqual(short, sheet.short ?? []);
+    assert.deepEqual([...choice, ...short].sort((a, b) => a - b), questionRange(1, sheet.count));
+  }
+});
+
+test('grades CSAT math by the actual question numbers on each side of 22', () => {
+  const weights = Array(30).fill(2);
+  const short = [0, 3, 6, 98, 14, 70, 123, 9, 999];
+  const expected = questionRange(1, 30).map(number => short[MATH_SHORT.indexOf(number)] ?? 5);
+  const { answers: key } = parseAnswerKey(expected.join(','), 30, MATH_SHORT);
+  assert.deepEqual(key, expected);
+  const result = gradeOMR(expected, key, weights, MATH_SHORT);
+  assert.equal(result.correct, 30);
+  assert.equal(result.points, 60);
+  const invalid = expected.with(22, 123);
+  assert.throws(() => parseAnswerKey(invalid.join(','), 30, MATH_SHORT), /23번 정답은 1~5/);
 });
