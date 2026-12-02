@@ -1,5 +1,6 @@
-import { ANCHORS, locateForm, paperSVG, readForm } from './paper.js';
+import { ANCHORS, locateForm, locateSpecimen, paperSVG, readForm, readSpecimen } from './paper.js';
 import { CHOICES, questionLabel, responseDigits } from './sheet.js';
+import { specimenFor } from './specimen.js';
 
 const directions = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
 const labels = { marked: '인식', multiple: '중복 마킹', uncertain: '확인 필요', blank: '미응답' };
@@ -32,8 +33,9 @@ function draw() {
 }
 
 function review() {
-  const { image, corners, form, root } = scan;
-  const rows = readForm(image, corners, form);
+  const { image, corners, form, root, specimen, reference } = scan;
+  const original = specimen && reference && readSpecimen(image, corners, specimen, reference);
+  const rows = original ? original.slice(0, form.count) : readForm(image, corners, form);
   scan.rows = rows;
   scan.manual = false;
   const marked = rows.filter(row => row.answer !== null).length;
@@ -73,7 +75,7 @@ function applyReview() {
 
 async function loadPhoto(file) {
   const current = scan;
-  const { root, canvas, form } = current;
+  const { root, canvas, form, specimen } = current;
   const request = ++current.version;
   current.rows = null;
   current.image = null;
@@ -101,14 +103,28 @@ async function loadPhoto(file) {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(photo, 0, 0, canvas.width, canvas.height);
     current.image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const originalCorners = specimen && locateSpecimen(current.image, specimen);
+    const oldCorners = originalCorners ? null : locateForm(current.image, form);
+    if (specimen && !oldCorners && !current.reference) {
+      const original = new Image();
+      original.src = specimen.image;
+      await original.decode();
+      if (scan !== current || current.version !== request) return;
+      const source = document.createElement('canvas');
+      source.width = original.naturalWidth;
+      source.height = original.naturalHeight;
+      const reference = source.getContext('2d');
+      reference.drawImage(original, 0, 0);
+      current.reference = reference.getImageData(0, 0, source.width, source.height);
+    }
     root.querySelector('.scanImage').hidden = false;
-    current.corners = locateForm(current.image, form) ?? [];
+    current.corners = originalCorners ?? oldCorners ?? [];
     if (current.corners.length === ANCHORS.length) {
       draw();
       review();
     } else {
       current.manual = true;
-      note('기준점을 자동으로 찾지 못했습니다. 답안지의 왼쪽 위 검은 사각형 중심을 누르세요.');
+      note('기준점을 자동으로 찾지 못했습니다. 왼쪽 위 가장 바깥 검은 표식의 가운데를 누르세요.');
     }
   } catch (error) {
     if (scan !== current || current.version !== request) return;
@@ -118,28 +134,34 @@ async function loadPhoto(file) {
   }
 }
 
-function open({ form, draftId } = {}) {
+function open({ form, format, draftId } = {}) {
   const landscape = typeof form === 'object' && form !== null;
   if (!landscape && (!Number.isInteger(form) || form < 1 || form > 100)) return;
+  const specimen = specimenFor(format);
   const title = landscape ? (form.label ?? form.area) : `${form}문항 객관식`;
   stop();
   const root = document.createElement('dialog');
   root.className = 'scanDialog';
-  root.toggleAttribute('data-landscape', landscape);
   root.setAttribute('aria-labelledby', 'scan-title');
+  const instructions = specimen
+    ? `${title} 원본 PDF를 인쇄해 마킹한 뒤, 위쪽 가로줄 양 끝과 아래쪽 가장 낮은 검은 표식 두 개가 나오도록 촬영하세요.`
+    : `교시에서 인쇄한 ${title} 답안지에 마킹한 뒤, 네 모서리가 보이게 촬영하세요.`;
+  const print = specimen
+    ? `<a class="secondary" href="${specimen.pdf}" target="_blank" rel="noopener">원본 PDF 열기 · 인쇄</a>`
+    : '<button type="button" class="secondary" data-print>빈 답안지 인쇄 · PDF</button>';
   root.innerHTML = `<div class="modalHead"><h2 id="scan-title">답안지 인쇄 · 사진 인식</h2>
     <button type="button" class="secondary" data-close-scan>닫기</button></div>
-    <p class="helper">교시에서 인쇄한 ${title} 답안지에 마킹한 뒤, 네 모서리가 보이게 촬영하세요. 사진은 이 기기에서 판독합니다.</p>
+    <p class="helper">${instructions} 사진은 이 기기에서 판독합니다.</p>
     <div class="actions space">
-      <button type="button" class="secondary" data-print>빈 답안지 인쇄 · PDF</button>
+      ${print}
       <label class="primary scanUpload">마킹 사진 선택<input type="file" accept="image/jpeg,image/png,image/webp" aria-label="마킹 사진 선택"></label>
     </div>
     <p data-scan-note class="helper space" role="status"></p>
     <div class="scanImage" hidden><canvas aria-label="촬영한 OMR 답안지"></canvas>
       <div class="actions"><button type="button" class="textBtn" data-corners>기준점 다시 지정</button></div>
-    </div><div data-review></div><div class="scanPrint" aria-hidden="true">${paperSVG(form)}</div>`;
+    </div><div data-review></div>${specimen ? '' : `<div class="scanPrint" aria-hidden="true">${paperSVG(form)}</div>`}`;
   document.body.append(root);
-  scan = { root, form, draftId, version: 0, canvas: root.querySelector('canvas'), corners: [], manual: false };
+  scan = { root, form, specimen, draftId, version: 0, canvas: root.querySelector('canvas'), corners: [], manual: false };
   root.addEventListener('close', () => {
     if (scan?.root === root) stop();
   });
@@ -153,7 +175,7 @@ function open({ form, draftId } = {}) {
       scan.rows = null;
       root.querySelector('[data-review]').replaceChildren();
       draw();
-      note('왼쪽 위 검은 사각형 중심을 누르세요.');
+      note('왼쪽 위 가장 바깥 검은 표식의 가운데를 누르세요.');
     } else if (target.closest('[data-apply-scan]') && scan.rows) applyReview();
     else if (target === scan.canvas && scan.manual) {
       const bounds = target.getBoundingClientRect();
@@ -163,7 +185,7 @@ function open({ form, draftId } = {}) {
       ]);
       draw();
       if (scan.corners.length < ANCHORS.length) {
-        note(`${directions[scan.corners.length]} 검은 사각형 중심을 누르세요.`);
+        note(`${directions[scan.corners.length]} 가장 바깥 검은 표식의 가운데를 누르세요.`);
       } else {
         try {
           review();

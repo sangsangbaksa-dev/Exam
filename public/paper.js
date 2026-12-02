@@ -1,4 +1,5 @@
 import { CHOICES, DIGITS, PLACES, numericResponse, questionNumber, questionRange } from './sheet.js';
+import { SPECIMEN_ANCHORS, SPECIMEN_PAGE } from './specimen.js';
 
 // A4 coordinates shared by the blank form and the image reader.
 export const PAGE = {width: 840, height: 1188};
@@ -170,7 +171,7 @@ function sample(image,point){
  if(x<0||x>=image.width||y<0||y>=image.height)return 255;
  return image.data[(y*image.width+x)*4];
 }
-function candidates(image){
+function candidates(image, narrow){
  const {width:w,height:h,data}=image,total=w*h,mask=new Uint8Array(total),queue=new Int32Array(total);
  // The red channel suppresses the light red printed bubbles and digits.
  let sum=0;
@@ -188,7 +189,8 @@ function candidates(image){
    if(x>0)push(v-1);if(x+1<w)push(v+1);if(y>0)push(v-w);if(y+1<h)push(v+w);
   }
   const bw=maxX-minX+1,bh=maxY-minY+1,shape=bw/bh,fill=end/(bw*bh);
-  if(end>total*.00007 && end<total*.005 && fill>.60 && shape>.5 && shape<2 && bw>=5 && bh>=5){
+  const aspect = narrow ? .28 : .5;
+  if(end>total*(narrow ? .000035 : .00007) && end<total*.005 && fill>.60 && shape>aspect && shape<1/aspect && bw>=5 && bh>=5){
    out.push({p:[(maxX+minX)/2,(maxY+minY)/2],area:end,quality:fill/(1+Math.abs(Math.log(shape)))});
   }
  }
@@ -204,11 +206,8 @@ function codeMatches(image,map,code,anchors){
   return Number(values[1]<(localWhite+ink)*.5)===b;
  });
 }
-export function locateForm(image,form){
- const legacy = typeof form === 'number';
- const anchors = legacy ? ANCHORS : CSAT_ANCHORS;
- const code = legacy ? form : form.code;
- const all=candidates(image);
+function locateRegisteredForm(image, anchors, verify, narrow = false) {
+ const all=candidates(image,narrow);
  const ideals=[[0,0],[image.width,0],[image.width,image.height],[0,image.height]];
  const options=ideals.map(([x,y])=>all.filter(({p})=>(x===0?p[0]<image.width*.6:p[0]>image.width*.4)&&(y===0?p[1]<image.height*.6:p[1]>image.height*.4))
    .sort((a,b)=>distance(a.p,[x,y])/(a.quality+.3)-distance(b.p,[x,y])/(b.quality+.3)).slice(0,5));
@@ -218,15 +217,34 @@ export function locateForm(image,form){
   const pts=group.map(k=>k.p);
   for(let i=0;i<4;i++){
    const corners=pts.slice(i).concat(pts.slice(0,i));
-   try{if(codeMatches(image,projection(corners,anchors),code,anchors))return corners;}catch{}
+   try{if(verify(projection(corners,anchors)))return corners;}catch{}
   }
  }
  return null;
 }
-function readMarks(image, map, values, point) {
+
+export function locateForm(image,form){
+ const legacy = typeof form === 'number';
+ const anchors = legacy ? ANCHORS : CSAT_ANCHORS;
+ const code = legacy ? form : form.code;
+ return locateRegisteredForm(image, anchors, map => codeMatches(image, map, code, anchors));
+}
+
+function classifyMarks(values, strength, uncertainThreshold = .18) {
  const marks = [];
  let uncertain = false;
  for (const value of values) {
+  const fill = strength(value);
+  if (fill >= .49) marks.push(value);
+  else if (fill > uncertainThreshold) uncertain = true;
+ }
+ if (marks.length > 1) return {answer: null, status: 'multiple'};
+ if (uncertain) return {answer: null, status: 'uncertain'};
+ return marks.length ? {answer: marks[0], status: 'marked'} : {answer: null, status: 'blank'};
+}
+
+function readMarks(image, map, values, point) {
+ return classifyMarks(values, value => {
   const [x, y] = point(value);
   const refs = [[-10,0],[10,0],[0,-13],[0,13]].map(([dx,dy]) => sample(image, map(x+dx,y+dy))).sort((a,b) => a-b);
   const paper = refs[2];
@@ -236,12 +254,20 @@ function readMarks(image, map, values, point) {
     if (sample(image, map(x+dx,y+dy)) < paper * .68) dark += 1;
    }
   }
-  if (dark / 35 >= .49) marks.push(value);
-  else if (dark / 35 > .18) uncertain = true;
+  return dark / 35;
+ });
+}
+
+function readNumber(marks) {
+ const digits = marks.map(mark => mark.answer);
+ const answer = numericResponse(digits);
+ if (marks.some(mark => mark.status === 'multiple')) {
+  return {answer: null, status: 'multiple', digits: [null, null, null]};
  }
- if (marks.length > 1) return {answer: null, status: 'multiple'};
- if (uncertain) return {answer: null, status: 'uncertain'};
- return marks.length ? {answer: marks[0], status: 'marked'} : {answer: null, status: 'blank'};
+ if (marks.some(mark => mark.status === 'uncertain') || (answer === null && digits.some(digit => digit !== null))) {
+  return {answer: null, status: 'uncertain', digits: [null, null, null]};
+ }
+ return {answer, status: answer === null ? 'blank' : 'marked', digits};
 }
 
 export function readForm(image, corners, form) {
@@ -268,15 +294,68 @@ export function readForm(image, corners, form) {
   for (const [index, number] of block.numbers.entries()) {
    const marks = PLACES.map((_, place) => readMarks(image, map, DIGITS.slice(place === 0 ? 1 : 0),
     digit => digitPoint(block, index, place, digit)));
-   const digits = marks.map(mark => mark.answer);
-   const answer = numericResponse(digits);
-   let status = answer === null ? 'blank' : 'marked';
-   if (marks.some(mark => mark.status === 'multiple')) status = 'multiple';
-   else if (marks.some(mark => mark.status === 'uncertain') || (answer === null && digits.some(digit => digit !== null))) status = 'uncertain';
-   rows[number - 1] = status === 'marked'
-    ? {answer, status, digits}
-    : {answer: null, status, digits: [null, null, null]};
+   rows[number - 1] = readNumber(marks);
   }
  }
  return rows;
+}
+
+const topBars = [70.8, 84.8, 98.8, 112.7, 126.8, 154.8, 168.8, 182.8, 196.8, 771.15];
+const topGaps = [77.8, 91.8, 105.8, 119.8, 140.8, 147.8, 161.8, 175.8, 189.8, 764.15];
+const sideBars = [545.0, 533.5, 521.67, 510.0, 498.33, 486.67];
+const median = numbers => numbers.sort((a, b) => a - b)[Math.floor(numbers.length / 2)];
+
+function specimenLevels(image, map, specimen) {
+ const top = topBars.map(x => sample(image, map(x, 18.8)));
+ const gaps = topGaps.map(x => sample(image, map(x, 18.8)));
+ const ink = median(SPECIMEN_ANCHORS.map(([x, y]) => sample(image, map(x, y))));
+ const paper = median([...gaps]);
+ if (paper - ink < 70) return null;
+
+ const dark = (paper + ink) / 2;
+ if (top.filter(value => value < dark).length < top.length - 1 || gaps.some(value => value < dark)) return null;
+ const exactArea = sideBars.every((y, index) =>
+  (sample(image, map(771.15, y)) < dark) === (index < specimen.sideMarkCount));
+ return exactArea ? {ink, paper} : null;
+}
+
+export function locateSpecimen(image, specimen) {
+ return locateRegisteredForm(image, SPECIMEN_ANCHORS, map => specimenLevels(image, map, specimen), true);
+}
+
+function readSpecimenMarks(image, map, reference, {ink, paper}, points, values) {
+ const referenceGreen = (x, y) => {
+  const px = Math.round(x * reference.width / SPECIMEN_PAGE.width);
+  const py = Math.round(y * reference.height / SPECIMEN_PAGE.height);
+  return reference.data[(py * reference.width + px) * 4 + 1];
+ };
+ return classifyMarks(values.filter((_, index) => points[index]), value => {
+  const [x, y] = points[values.indexOf(value)];
+  const around = [[-6, 0], [6, 0], [0, -7], [0, 7]];
+  const local = around.filter(([dx, dy]) => referenceGreen(x + dx, y + dy) > 205)
+   .map(([dx, dy]) => sample(image, map(x + dx, y + dy)));
+  const white = local.length ? median(local) : paper;
+  const cutoff = ink + Math.max(white - ink, 65) * .25;
+  let dark = 0;
+  let count = 0;
+  for (const dx of [-1.55, -.78, 0, .78, 1.55]) {
+   for (const dy of [-2.8, -1.4, 0, 1.4, 2.8]) {
+    // Leave out the bubble's printed digit, including on grayscale copies.
+    if (referenceGreen(x + dx, y + dy) < 91) continue;
+    count += 1;
+    if (sample(image, map(x + dx, y + dy)) < cutoff) dark += 1;
+   }
+  }
+  return count ? dark / count : 0;
+ }, .28);
+}
+
+export function readSpecimen(image, corners, specimen, reference) {
+ const map = projection(corners, SPECIMEN_ANCHORS);
+ const levels = specimenLevels(image, map, specimen);
+ if (!levels) return null;
+ const read = (points, values) => readSpecimenMarks(image, map, reference, levels, points, values);
+ return specimen.questions.map(({choices, digits}) => choices
+  ? read(choices, CHOICES)
+  : readNumber(digits.map(column => read(column, DIGITS))));
 }

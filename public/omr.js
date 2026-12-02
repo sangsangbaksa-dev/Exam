@@ -1,7 +1,8 @@
 import {
   CHOICES, CSAT_REFERENCE, CSAT_SHEETS, DIGITS, OMR_SUBJECTS, PLACES, isChoiceQuestion,
-  numericResponse, questionLabel, questionNumber, questionRange,
+  numericResponse, questionLabel, questionRange,
 } from './sheet.js';
+import { BOOKLET_BUBBLES, CANDIDATE_COLUMNS, NAME_FIELD, SPECIMEN_PAGE, specimenFor } from './specimen.js';
 
 export { numericResponse } from './sheet.js';
 
@@ -261,22 +262,25 @@ export function renderOMR() {
             <label>객관식 문항 수 <input type="number" min="0" max="${MAX_QUESTIONS}" step="1" data-choice-count></label>
           </div>
           <div class="omr-actions">
+            <a class="omr-button" data-specimen-pdf target="_blank" rel="noopener" hidden>원본 PDF</a>
             <button class="omr-button" type="button" data-action="scan-sheet">인쇄 · 사진 인식</button>
             <button class="omr-button omr-primary" type="button" data-action="open-key">정답표 · 채점</button>
           </div>
         </div>
-        <div class="omr-form" data-omr-form>
-          <header class="omr-form-head">
-            <div data-sheet-heading></div><p class="omr-progress" data-omr-progress aria-live="polite"></p>
-          </header>
-          <div class="omr-form-body">
-            <div data-candidate-panel></div>
-            <div class="omr-answer-area">
-              <p class="omr-numeric-note" data-math-guide hidden>단답형은 자릿수에 맞춰 마킹하세요. 98은 십에 9, 일에 8을 표시합니다.</p>
-              <div data-omr-rows></div>
-            </div>
+        <div class="omr-sheet-status">
+          <h2 id="omr-sheet-title" class="omr-sr-only"></h2>
+          <p class="omr-progress" data-omr-progress aria-live="polite"></p>
+          <button class="omr-button omr-zoom" type="button" data-action="zoom-sheet" aria-pressed="false" hidden>답안지 확대</button>
+        </div>
+        <div class="omr-specimen-window" data-specimen-window role="region" aria-label="원본 답안지" tabindex="0" hidden>
+          <div class="omr-specimen-page" data-specimen-page>
+            <img data-specimen-image alt="" width="2021" height="1429" draggable="false">
+            <div data-specimen-fields></div>
+            <div data-specimen-rows></div>
           </div>
         </div>
+        <div class="omr-specimen-feedback" data-specimen-feedback hidden></div>
+        <div class="omr-form" data-omr-form hidden><div class="omr-answer-area" data-omr-rows></div></div>
       </section>
       <div class="omr-column">
         <section class="omr-card omr-paper" aria-labelledby="omr-paper-title">
@@ -320,34 +324,50 @@ export function renderOMR() {
   </div>`;
 }
 
-function candidatePanel(draft, sheet) {
-  const columns = draft.candidate.map((value, column) => `<div class="omr-id-column">
-    <input aria-label="수험번호 ${column + 1}번째 자리" type="text" inputmode="numeric" maxlength="1"
-      data-id-column="${column}" value="${value ?? ''}">
-    ${DIGITS.map((digit) => column === 0 && digit === 0 ? '<span class="omr-empty-bubble" aria-hidden="true"></span>' :
-    `<button type="button" class="omr-bubble" data-action="candidate" data-id-column="${column}" data-id-digit="${digit}"
-      aria-pressed="${value === digit}" aria-label="수험번호 ${column + 1}번째 자리 ${digit}"><span>${digit}</span></button>`).join('')}
-    </div>`).join('');
-  return `<details class="omr-identity" ${matchMedia('(min-width: 940px)').matches ? 'open' : ''}>
-    <summary>수험 정보</summary>
-    <label class="omr-candidate-name">성명<input type="text" maxlength="30" autocomplete="off" data-candidate-name value="${escapeHTML(draft.name)}"></label>
-    <div class="omr-id" role="group" aria-label="수험번호">
-      <div class="omr-form-label">수험번호</div><div class="omr-id-grid">${columns}</div>
-    </div>
-    ${sheet.hasBooklet ? `<div class="omr-booklet" role="group" aria-label="문형"><span class="omr-form-label">문형</span>
-      ${[['odd', '홀수형'], ['even', '짝수형']].map(([type, label]) =>
-      `<button type="button" class="omr-bubble" data-action="booklet" data-booklet="${type}" aria-pressed="${draft.booklet === type}">${label}<span aria-hidden="true"></span></button>`).join('')}
-    </div>` : ''}
-  </details>`;
+function specimenPosition([x, y]) {
+  return `--x:${100 * x / SPECIMEN_PAGE.width}%;--y:${100 * y / SPECIMEN_PAGE.height}%`;
 }
 
-function choiceRow(draft, sheet, number) {
+function specimenBubble(point, label, pressed, attributes) {
+  return `<button type="button" class="omr-specimen-bubble" style="${specimenPosition(point)}"
+    aria-label="${label}" aria-pressed="${pressed}" ${attributes}></button>`;
+}
+
+function specimenFields(draft, sheet) {
+  const numbers = CANDIDATE_COLUMNS.map(({ field, bubbles }, column) => `<div role="group" aria-label="수험번호 ${column + 1}번째 자리">
+    <input class="omr-specimen-field omr-specimen-number" style="${specimenPosition(field)}"
+      aria-label="수험번호 ${column + 1}번째 자리" type="text" inputmode="numeric" maxlength="1"
+      data-id-column="${column}" value="${draft.candidate[column] ?? ''}">
+    ${bubbles.map((point, digit) => point ? specimenBubble(point, `수험번호 ${column + 1}번째 자리 ${digit}`,
+      draft.candidate[column] === digit, `data-action="candidate" data-id-column="${column}" data-id-digit="${digit}"`) : '').join('')}
+    </div>`).join('');
+  const booklet = sheet.hasBooklet ? `<div role="group" aria-label="문형">${BOOKLET_BUBBLES.map(({ id, label, point }) =>
+    specimenBubble(point, label, draft.booklet === id, `data-action="booklet" data-booklet="${id}"`)).join('')}</div>` : '';
+  return `<input class="omr-specimen-field omr-specimen-name" style="${specimenPosition(NAME_FIELD)}"
+    aria-label="성명" type="text" maxlength="30" autocomplete="off" data-candidate-name value="${escapeHTML(draft.name)}">
+    ${numbers}${booklet}`;
+}
+
+function specimenQuestion(draft, label, { number, choices, digits }) {
   const index = number - 1;
-  const label = questionLabel(sheet, number);
-  return `<div class="omr-choice-row" data-row="${index}" ${questionNumber(sheet, number) % 5 === 0 ? 'data-row-divider' : ''}>
-    <b>${questionNumber(sheet, number)}</b>
-    <div class="omr-bubbles" role="group" aria-label="${label} 답안">
-      ${CHOICES.map((choice) => `<button type="button" class="omr-bubble" aria-label="${label} 답안 ${choice}"
+  const body = choices
+    ? choices.map((point, option) => specimenBubble(point, `${label} 답안 ${CHOICES[option]}`,
+      draft.answers[index] === CHOICES[option], `data-mark="${index}" data-choice="${CHOICES[option]}"`)).join('')
+    : `<output class="omr-sr-only" data-digit-value="${index}">${numericResponse(draft.digits[index]) ?? '—'}</output>
+      ${digits.map((column, place) => `<div role="group" aria-label="${label} ${PLACES[place]}의 자리">
+        ${column.map((point, digit) => point ? specimenBubble(point, `${label} ${PLACES[place]}의 자리 ${digit}`,
+          draft.digits[index][place] === digit, `data-digit-question="${index}" data-column="${place}" data-digit="${digit}"`) : '').join('')}
+      </div>`).join('')}`;
+  return `<div data-row="${index}" role="group" aria-label="${label} 답안">${body}
+    <span class="omr-sr-only" data-row-result></span></div>`;
+}
+
+function choiceRow(draft, number) {
+  const index = number - 1;
+  return `<div class="omr-choice-row" data-row="${index}" ${number % 5 === 0 ? 'data-row-divider' : ''}>
+    <b>${number}</b>
+    <div class="omr-bubbles" role="group" aria-label="${number}번 답안">
+      ${CHOICES.map((choice) => `<button type="button" class="omr-bubble" aria-label="${number}번 답안 ${choice}"
         aria-pressed="${draft.answers[index] === choice}" data-mark="${index}" data-choice="${choice}"><span>${choice}</span></button>`).join('')}
     </div><span class="omr-row-result" data-row-result></span>
   </div>`;
@@ -360,8 +380,7 @@ function digitQuestion(draft, number) {
     <div class="omr-digit-head"><b>${number}번</b><output aria-label="${number}번 입력한 답" data-digit-value="${index}">${numericResponse(digits) ?? '—'}</output></div>
     <div class="omr-digit-places">${PLACES.map((place, column) => `<div class="omr-digit-column" role="group" aria-label="${number}번 ${place}의 자리">
       <span class="omr-form-label" aria-hidden="true">${place}</span>
-      ${DIGITS.map((digit) => draft.format === 'math' && column === 0 && digit === 0 ? '<span class="omr-empty-bubble" aria-hidden="true"></span>' :
-      `<button type="button" class="omr-bubble" aria-label="${number}번 ${place}의 자리 ${digit}" aria-pressed="${digits[column] === digit}"
+      ${DIGITS.map((digit) => `<button type="button" class="omr-bubble" aria-label="${number}번 ${place}의 자리 ${digit}" aria-pressed="${digits[column] === digit}"
         data-digit-question="${index}" data-column="${column}" data-digit="${digit}"><span>${digit}</span></button>`).join('')}
     </div>`).join('')}</div>
     <span class="omr-row-result" data-row-result></span>
@@ -370,39 +389,26 @@ function digitQuestion(draft, number) {
 
 function paintRows(view) {
   const { root, draft, result } = view;
-  const sheet = sheetFor(draft);
   const visible = (number) => !draft.review || result.rows[number - 1].status !== 'correct';
-  const choices = ({ title, columns }) => {
-    const tables = columns.map(({ first, last }) => {
-      const rows = questionRange(first, last).filter(visible);
-      return rows.length ? `<div class="omr-choice-table">
-        <div class="omr-choice-header"><span>문번</span><span>답란</span></div>
-        ${rows.map((number) => choiceRow(draft, sheet, number)).join('')}
-      </div>` : '';
-    }).filter(Boolean);
-    return tables.length ? `<section class="omr-choice-group">${title ? `<h3>${title}</h3>` : ''}
-      <div class="omr-choice-columns" data-columns="${tables.length}">${tables.join('')}</div></section>` : '';
-  };
-  const short = (numbers) => {
-    const rows = numbers.filter(visible);
-    return rows.length ? `<div class="omr-short-block" style="--short-count:${rows.length}">${rows.map((number) => digitQuestion(draft, number)).join('')}</div>` : '';
-  };
-  let content;
-  if (sheet?.short) {
-    const [common, elective] = sheet.groups;
-    const [first, second, third] = sheet.shortBlocks;
-    const top = choices(common) + short(first.numbers);
-    const bottom = short(second.numbers) + choices(elective) + short(third.numbers);
-    content = `${top ? `<div class="omr-math-top">${top}</div>` : ''}
-      ${bottom ? `<div class="omr-math-bottom">${bottom}</div>` : ''}`.trim();
-  } else if (sheet) {
-    const groups = sheet.groups.map(choices).join('');
-    content = groups ? `<div class="omr-standard-groups">${groups}</div>` : '';
-  } else {
-    const columns = questionRange(1, Math.ceil(draft.choiceCount / 20)).map((column) =>
-      ({ first: (column - 1) * 20 + 1, last: Math.min(column * 20, draft.choiceCount) }));
-    content = choices({ title: '객관식', columns }) + short(questionRange(draft.choiceCount + 1, draft.count));
+  const specimen = specimenFor(draft.format);
+  if (specimen) {
+    const sheet = sheetFor(draft);
+    root.querySelector('[data-specimen-rows]').innerHTML = specimen.questions.slice(0, draft.count)
+      .filter(({ number }) => visible(number))
+      .map(question => specimenQuestion(draft, questionLabel(sheet, question.number), question)).join('');
+    paintResults(view);
+    return;
   }
+  const columns = questionRange(1, Math.ceil(draft.choiceCount / 20));
+  const tables = columns.map(column => {
+    const numbers = questionRange((column - 1) * 20 + 1, Math.min(column * 20, draft.choiceCount)).filter(visible);
+    return numbers.length ? `<div class="omr-choice-table">
+      <div class="omr-choice-header"><span>문번</span><span>답란</span></div>
+      ${numbers.map(number => choiceRow(draft, number)).join('')}</div>` : '';
+  }).filter(Boolean);
+  const digitRows = questionRange(draft.choiceCount + 1, draft.count).filter(visible).map(number => digitQuestion(draft, number));
+  const content = `${tables.length ? `<div class="omr-choice-columns" data-columns="${tables.length}">${tables.join('')}</div>` : ''}
+    ${digitRows.length ? `<div class="omr-short-block">${digitRows.join('')}</div>` : ''}`.trim();
   root.querySelector('[data-omr-rows]').innerHTML = content || '<p class="omr-hint">복습할 문항이 없습니다.</p>';
   paintResults(view);
 }
@@ -410,16 +416,34 @@ function paintRows(view) {
 function paintSheet(view) {
   const { root, draft } = view;
   const sheet = sheetFor(draft);
-  const form = root.querySelector('[data-omr-form]');
-  form.dataset.layout = draft.format;
-  form.style.setProperty('--sheet-color', sheet?.color ?? '#19634d');
-  root.querySelector('[data-math-guide]').hidden = !sheet?.short;
-  root.querySelector('[data-sheet-heading]').innerHTML = sheet
-    ? `<p>2027학년도 수능형 연습 답안지</p><h2 id="omr-sheet-title"><span class="omr-period">${sheet.period}</span> 교시 <strong>${sheet.area} 영역</strong></h2>`
-    : '<h2 id="omr-sheet-title">직접 설정 답안지</h2>';
-  const candidate = root.querySelector('[data-candidate-panel]');
-  candidate.hidden = !sheet;
-  candidate.innerHTML = sheet ? candidatePanel(draft, sheet) : '';
+  const specimen = specimenFor(draft.format);
+  const title = sheet ? `2027학년도 대학수학능력시험 ${sheet.area} 영역 답안지 견본` : '직접 설정 답안지';
+  const viewport = root.querySelector('[data-specimen-window]');
+  const original = root.querySelector('[data-specimen-pdf]');
+  const zoom = root.querySelector('[data-action="zoom-sheet"]');
+  root.querySelector('#omr-sheet-title').textContent = title;
+  root.querySelector('[data-omr-form]').hidden = Boolean(specimen);
+  viewport.hidden = original.hidden = zoom.hidden = !specimen;
+  const image = root.querySelector('[data-specimen-image]');
+  root.querySelector('[data-specimen-fields]').innerHTML = specimen ? specimenFields(draft, sheet) : '';
+  root.querySelector('[data-omr-rows]').replaceChildren();
+  root.querySelector('[data-specimen-rows]').replaceChildren();
+  if (specimen) {
+    image.alt = title;
+    original.href = specimen.pdf;
+    viewport.scrollLeft = 0;
+    if (image.getAttribute('src') !== specimen.image || !image.complete || !image.naturalWidth) {
+      viewport.setAttribute('aria-busy', 'true');
+      image.src = specimen.image;
+      image.decode().then(() => {
+        if (activeView === view && view.draft === draft) viewport.removeAttribute('aria-busy');
+      }, () => {
+        if (activeView === view && view.draft === draft) message(view, '답안지 이미지를 열 수 없습니다. 원본 PDF를 열거나 새로고침해 주세요.', true);
+      });
+    } else {
+      viewport.removeAttribute('aria-busy');
+    }
+  }
   paintRows(view);
 }
 
@@ -470,6 +494,15 @@ function paintResults({ root, draft, result }) {
     ? `<strong>${result.points} / ${result.maximum}점</strong><span>정답 ${result.correct} · 오답 ${result.wrong} · 미응답 ${result.blank}</span>`
     : '';
   root.querySelector('[data-omr-rows]').classList.toggle('omr-scored', Boolean(result));
+  const feedback = root.querySelector('[data-specimen-feedback]');
+  feedback.hidden = !sheetFor(draft) || !draft.review;
+  if (!feedback.hidden) {
+    const sheet = sheetFor(draft);
+    const missed = result.rows.filter(({ status }) => status !== 'correct');
+    feedback.innerHTML = missed.length ? `<h3>오답·미응답</h3><ul>${missed.map(({ number, actual, expected }) =>
+      `<li><strong>${questionLabel(sheet, number)}</strong> ${actual === null ? '미응답' : `내 답 ${actual}`} · 정답 ${expected}</li>`).join('')}</ul>`
+      : '<p>복습할 문항이 없습니다.</p>';
+  }
   for (const row of root.querySelectorAll('[data-row]')) {
     const outcome = result?.rows[Number(row.dataset.row)];
     const cell = row.querySelector('[data-row-result]');
@@ -585,7 +618,7 @@ function candidateInput(view, input) {
   } else if (input.matches('input[data-id-column]')) {
     const column = Number(input.dataset.idColumn);
     const value = input.value.normalize('NFKC');
-    const digit = /^[0-9]$/.test(value) && (column > 0 || value !== '0') ? Number(value) : null;
+    const digit = /^[0-9]$/.test(value) && CANDIDATE_COLUMNS[column].bubbles[Number(value)] ? Number(value) : null;
     markCandidate(view, column, digit);
   }
 }
@@ -598,7 +631,7 @@ async function handleClick(view, event) {
     const index = Number(button.dataset.mark);
     const choice = Number(button.dataset.choice);
     draft.answers[index] = draft.answers[index] === choice ? null : choice;
-    for (const bubble of button.parentElement.children) {
+    for (const bubble of button.parentElement.querySelectorAll('[data-choice]')) {
       bubble.setAttribute('aria-pressed', String(Number(bubble.dataset.choice) === draft.answers[index]));
     }
     message(view, '');
@@ -637,9 +670,15 @@ async function handleClick(view, event) {
       break;
     case 'scan-sheet':
       window.dispatchEvent(new CustomEvent('gyosi-open-scan', {
-        detail: { form: sheetFor(draft) ?? draft.choiceCount, draftId: draft.id },
+        detail: { form: sheetFor(draft) ?? draft.choiceCount, format: draft.format, draftId: draft.id },
       }));
       break;
+    case 'zoom-sheet': {
+      const enlarged = root.querySelector('[data-specimen-window]').classList.toggle('omr-specimen-enlarged');
+      button.setAttribute('aria-pressed', String(enlarged));
+      button.textContent = enlarged ? '전체 보기' : '답안지 확대';
+      break;
+    }
     case 'open-key': {
       const editor = root.querySelector('[data-key-editor]');
       editor.open = true;

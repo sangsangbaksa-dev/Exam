@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gradeOMR, identifyPaper, numericResponse, parseAnswerKey, renderOMR } from '../public/omr.js';
 import { CSAT_SHEETS, MATH_SHORT, questionRange } from '../public/sheet.js';
+import { specimenFor } from '../public/specimen.js';
 
 test('parses compact, delimited, and one-answer-per-line keys', () => {
   for (const raw of ['142', '1, 4, 2', '1 4 2', '1\n4\n2', '\uFEFF１,４,２']) {
@@ -66,6 +67,20 @@ test('each CSAT layout covers its questions exactly once', () => {
     assert.deepEqual(short, sheet.short ?? []);
     assert.deepEqual([...choice, ...short].sort((a, b) => a - b), questionRange(1, sheet.count));
   }
+});
+
+test('original specimen controls match the grading rules for every area', () => {
+  for (const [id, sheet] of Object.entries(CSAT_SHEETS)) {
+    const specimen = specimenFor(id);
+    assert.ok(specimen.pdf.endsWith(`/${id === 'inquiry-single' ? 'inquiry' : id}.pdf`));
+    const visibleQuestions = specimen.questions.slice(0, sheet.count);
+    assert.deepEqual(visibleQuestions.map(({ number }) => number), questionRange(1, sheet.count));
+    assert.deepEqual(visibleQuestions.filter(({ digits }) => digits).map(({ number }) => number), sheet.short ?? []);
+  }
+  assert.deepEqual(specimenFor('math').questions[15].digits[2][0], [694.06, 89.94]);
+  assert.equal(specimenFor('math').questions[15].digits[0][0], null);
+  assert.ok(specimenFor('math').questions[22].choices);
+  assert.equal(specimenFor('inquiry-single'), specimenFor('inquiry'));
 });
 
 test('grades CSAT math by the actual question numbers on each side of 22', () => {
