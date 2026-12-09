@@ -1,0 +1,345 @@
+/* ───────── 답안지 ─────────
+   수능 답안지처럼 붉은 인쇄선, 왼쪽 타이밍 마크, 컴퓨터용 사인펜 마킹 */
+
+.omr {
+  --b-w: 20px;
+  --b-h: 30px;
+  background: #fff;
+  border: 2px solid var(--omr);
+  border-radius: 2px;
+  color: var(--omr);
+  font-family: var(--sans);
+  user-select: none;
+  -webkit-user-select: none;
+  position: relative;
+}
+
+.omr-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 0.45rem 0.75rem;
+  border-bottom: 2px solid var(--omr);
+  background: var(--omr-faint);
+}
+.omr-subject {
+  font-family: var(--serif);
+  font-weight: 800;
+  font-size: var(--t-md);
+  color: var(--omr-deep);
+}
+.omr-head-label {
+  font-size: var(--t-xs);
+  letter-spacing: 0.6em;
+}
+
+.omr-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(196px, 1fr));
+}
+.omr-col {
+  border-right: 1px solid var(--omr);
+  margin-right: -1px;
+  padding-bottom: 0.4rem;
+}
+.omr-col-head {
+  display: grid;
+  grid-template-columns: 14px 34px 1fr;
+  font-size: 10px;
+  border-bottom: 1px solid var(--omr);
+  padding: 0.2rem 0;
+  text-align: center;
+}
+.omr-col-head span:first-child {
+  grid-column: 2;
+}
+
+.omr-section {
+  font-size: 10px;
+  padding: 0.15rem 0 0.15rem 48px;
+  border-bottom: 1px dashed var(--omr);
+  background: var(--omr-faint);
+}
+
+.omr-row {
+  display: grid;
+  grid-template-columns: 14px 34px 1fr auto;
+  align-items: center;
+  min-height: calc(var(--b-h) + 8px);
+  border-bottom: 1px solid #f3c2cf;
+  position: relative;
+}
+.omr-row.is-fifth {
+  border-bottom: 1px solid var(--omr);
+}
+.omr-row.is-current {
+  background: var(--omr-faint);
+}
+.omr-row.is-current .omr-num {
+  color: var(--ink);
+}
+
+.omr-timing {
+  width: 8px;
+  height: 6px;
+  background: #000;
+  justify-self: start;
+  margin-left: 2px;
+}
+
+.omr-num {
+  position: relative;
+  text-align: center;
+  font-weight: 600;
+  font-size: var(--t-sm);
+  border-right: 1px solid var(--omr);
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  background: var(--omr-faint);
+}
+
+.omr-bubbles {
+  display: flex;
+  justify-content: space-around;
+  padding: 0 0.25rem;
+}
+
+.bubble {
+  width: var(--b-w);
+  height: var(--b-h);
+  padding: 0;
+  border: 1.4px solid var(--omr);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--omr);
+  font-size: 11px;
+  font-weight: 500;
+  display: grid;
+  place-items: center;
+  position: relative;
+  touch-action: manipulation;
+  transition: transform 0.08s;
+}
+.bubble::after {
+  /* 터치 영역 넓히기 */
+  content: '';
+  position: absolute;
+  inset: -4px -3px;
+}
+.bubble:not(:disabled):hover {
+  background: var(--omr-tint);
+}
+.bubble:not(:disabled):active {
+  transform: scale(0.92);
+}
+.bubble:disabled {
+  cursor: default;
+}
+.bubble.is-marked {
+  background: #000;
+  border-color: #000;
+  color: #000;
+  /* 사인펜 자국: 살짝 삐져나간 테두리 */
+  box-shadow: 0 0 0 0.6px #000, 0.5px 0.8px 0 0.4px rgba(0, 0, 0, 0.85);
+}
+.bubble.is-marked:hover {
+  background: #000;
+}
+.bubble.is-key {
+  box-shadow: 0 0 0 2px var(--pen);
+  border-color: var(--pen);
+  color: var(--pen);
+  font-weight: 700;
+}
+
+.omr-flag {
+  width: 24px;
+  height: 24px;
+  margin: 0 4px;
+  border-radius: 50%;
+  border: 1px dashed #e7a6b8;
+  background: transparent;
+  color: #e7a6b8;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+.omr-flag.is-on {
+  border-style: solid;
+  border-color: #c28a00;
+  background: #fff3c4;
+  color: #8a6200;
+}
+.omr-flag.is-static {
+  display: inline-grid;
+}
+.omr-flag:disabled:not(.is-on) {
+  visibility: hidden;
+}
+
+/* 수정테이프 */
+.omr-row.is-taping::after,
+.omr-short.is-taping::after {
+  content: '수정테이프';
+  position: absolute;
+  left: 48px;
+  right: 30px;
+  top: 5px;
+  bottom: 5px;
+  background: repeating-linear-gradient(90deg, #fff 0 6px, #f8f8f6 6px 7px);
+  border: 1px solid #ddd;
+  border-radius: 2px;
+  color: #999;
+  font-size: 10px;
+  display: grid;
+  place-items: center;
+  animation: tape 1.6s linear forwards;
+  transform-origin: left center;
+  z-index: 2;
+}
+@keyframes tape {
+  0% {
+    transform: scaleX(0);
+  }
+  45% {
+    transform: scaleX(1);
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 0.9;
+  }
+}
+
+/* ───────── 단답형 ───────── */
+
+.omr-shorts {
+  border-top: 2px solid var(--omr);
+}
+.omr-shorts-label {
+  font-size: var(--t-xs);
+  letter-spacing: 0.3em;
+  padding: 0.25rem 0.75rem;
+  background: var(--omr-faint);
+  border-bottom: 1px solid var(--omr);
+}
+.omr-short-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+}
+.omr-short {
+  border-right: 1px solid var(--omr);
+  border-bottom: 1px solid var(--omr);
+  margin-right: -1px;
+  padding-bottom: 0.4rem;
+  position: relative;
+}
+.omr-short.is-current {
+  background: var(--omr-faint);
+}
+.omr-short-num {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 2px;
+  font-weight: 600;
+  font-size: var(--t-sm);
+  padding: 0.2rem 0;
+  border-bottom: 1px solid var(--omr);
+  background: var(--omr-faint);
+}
+.omr-short-num .omr-flag {
+  position: absolute;
+  right: 0;
+  width: 20px;
+  height: 20px;
+  font-size: 11px;
+}
+.omr-short.is-taping::after {
+  left: 4px;
+  right: 4px;
+  top: 30px;
+  bottom: auto;
+  height: 28px;
+}
+.omr-short-boxes,
+.omr-short-labels,
+.omr-short-cols {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  justify-items: center;
+}
+.omr-short-boxes span {
+  width: 22px;
+  height: 26px;
+  margin-top: 4px;
+  border: 1px solid var(--omr);
+  color: #000;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+  font-size: var(--t-sm);
+}
+.omr-short-labels {
+  font-size: 9px;
+  margin: 2px 0;
+}
+.omr-short-col {
+  display: grid;
+  gap: 3px;
+}
+.bubble-sm {
+  --b-w: 17px;
+  --b-h: 22px;
+  font-size: 10px;
+}
+
+.omr-locked .bubble:not(.is-marked):not(.is-key) {
+  opacity: 0.75;
+}
+
+/* ───────── 채점 ───────── */
+
+.grade-mark {
+  position: absolute;
+  inset: -4px -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 8px);
+  pointer-events: none;
+  overflow: visible;
+}
+.grade-mark path {
+  fill: none;
+  stroke: var(--pen);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-dasharray: 140;
+  stroke-dashoffset: 140;
+  animation: pen 0.35s ease-out forwards;
+}
+@keyframes pen {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.omr-compact {
+  --b-w: 17px;
+  --b-h: 24px;
+}
+.omr-compact .omr-row {
+  min-height: 30px;
+}
+
+@media (max-width: 420px) {
+  .omr {
+    --b-w: 22px;
+    --b-h: 32px;
+  }
+  .omr-cols {
+    grid-template-columns: 1fr;
+  }
+}
